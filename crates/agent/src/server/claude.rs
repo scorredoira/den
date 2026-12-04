@@ -14,7 +14,7 @@ pub(super) fn resumed_session(command: &str) -> Option<&str> {
 /// The coding agent a command line runs, by its program or its npm package
 /// (run by node): `claude`, `codex`…
 pub(super) fn agent_name(args: &str) -> Option<String> {
-    const AGENTS: [&str; 7] = ["claude", "codex", "gemini", "opencode", "aider", "amp", "cursor-agent"];
+    const AGENTS: [&str; 8] = ["claude", "codex", "gemini", "agy", "opencode", "aider", "amp", "cursor-agent"];
     const PACKAGES: [(&str, &str); 4] =
         [("@anthropic-ai/claude-code", "claude"), ("@openai/codex", "codex"), ("@google/gemini-cli", "gemini"), ("opencode-ai", "opencode")];
     let program = |word: &str| {
@@ -230,6 +230,7 @@ mod restart_tests {
     fn tells_the_agents_apart() {
         assert_eq!(agent_name("claude --model opus").as_deref(), Some("claude"));
         assert_eq!(agent_name("/opt/homebrew/bin/codex").as_deref(), Some("codex"));
+        assert_eq!(agent_name("agy --continue").as_deref(), Some("agy"));
         assert_eq!(agent_name("node /usr/lib/node_modules/@anthropic-ai/claude-code/cli.js").as_deref(), Some("claude"));
         assert_eq!(agent_name(r"C:\tools\claude.exe").as_deref(), Some("claude"));
         // A shell, or something that only mentions an agent further on.
