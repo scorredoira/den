@@ -12,10 +12,13 @@ pub enum Link {
         path: PathBuf,
         line: Option<u32>,
         column: Option<u32>,
+        /// Where a range (`path:40-49`, `path:3:5-4:2`) ends: its line and,
+        /// if given, its column.
+        end: Option<(u32, Option<u32>)>,
     },
 }
 
-/// Finds a URL or a `path[:line[:column]]` path at position `col`
+/// Finds a URL or a `path[:line[:column]][-line[:column]]` path at position `col`
 /// (in characters) of `line`, and also returns which characters it spans.
 /// Relative paths are resolved against `cwd`. With `local`, they're only
 /// returned if they exist; on a server (without its disk at hand), if they
@@ -38,6 +41,7 @@ pub fn link_at(line: &str, col: usize, cwd: Option<&Path>, local: bool) -> Optio
         return Some((Link::Url(word.to_string()), range));
     }
 
+    let (word, to) = split_end(word);
     let (path, line, column) = split_position(word);
     let path = path.strip_prefix("file://").unwrap_or(path);
     if path.is_empty() {
@@ -58,7 +62,26 @@ pub fn link_at(line: &str, col: usize, cwd: Option<&Path>, local: bool) -> Optio
     } else {
         path.extension().is_some() || word.contains(['/', '\\'])
     };
-    plausible.then_some((Link::Path { path, line, column }, range))
+    plausible.then_some((Link::Path { path, line, column, end: to }, range))
+}
+
+/// Splits `path:40-49` (or `path:3:5-4:2`) into `path:40` and where the
+/// range ends. A `-` with no line before it is part of the name.
+fn split_end(word: &str) -> (&str, Option<(u32, Option<u32>)>) {
+    let Some((start, end)) = word.rsplit_once('-') else {
+        return (word, None);
+    };
+    if split_position(start).1.is_none() {
+        return (word, None);
+    }
+    let mut parts = end.split(':');
+    let line = parts.next().and_then(|line| line.parse::<u32>().ok());
+    let column = parts.next().map(str::parse::<u32>);
+    match (line, column, parts.next()) {
+        (Some(line), None, None) => (start, Some((line, None))),
+        (Some(line), Some(Ok(column)), None) => (start, Some((line, Some(column)))),
+        _ => (word, None),
+    }
 }
 
 /// Splits `path:12:5` into path, line and column.
@@ -98,6 +121,16 @@ mod tests {
     }
 
     #[test]
+    fn splits_ranges() {
+        assert_eq!(split_end("src/a.rs:40-49"), ("src/a.rs:40", Some((49, None))));
+        assert_eq!(split_end("src/a.rs:3:5-4:2"), ("src/a.rs:3:5", Some((4, Some(2)))));
+        assert_eq!(split_end("src/a.rs:40"), ("src/a.rs:40", None));
+        assert_eq!(split_end("src/my-file.rs"), ("src/my-file.rs", None));
+        assert_eq!(split_end("src/a-12.rs:3"), ("src/a-12.rs:3", None));
+        assert_eq!(split_end("src/a.rs:40-x"), ("src/a.rs:40-x", None));
+    }
+
+    #[test]
     fn remote_absolute_paths_keep_their_root() {
         let line = "/home/user/project/main.rs:12";
         let Some((Link::Path { path, line, .. }, _)) = link_at(line, 3, Some(Path::new("other")), false) else { panic!() };
@@ -116,6 +149,7 @@ mod tests {
                     path: cwd.join("src/links.rs"),
                     line: Some(10),
                     column: Some(3),
+                    end: None,
                 },
                 9..26
             ))
@@ -125,5 +159,18 @@ mod tests {
             Some((Link::Url("https://example.com/x".into()), 32..53))
         );
         assert_eq!(link_at(line, 2, Some(&cwd), true), None);
+        let line = "see /tmp/a.rs:40-49.";
+        assert_eq!(
+            link_at(line, 6, None, false),
+            Some((
+                Link::Path {
+                    path: PathBuf::from("/tmp/a.rs"),
+                    line: Some(40),
+                    column: None,
+                    end: Some((49, None)),
+                },
+                4..19
+            ))
+        );
     }
 }

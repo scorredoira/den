@@ -63,6 +63,8 @@ pub enum TerminalViewEvent {
         path: PathBuf,
         line: Option<u32>,
         column: Option<u32>,
+        /// Where a range ends (`path:40-49`): its line and its column.
+        end: Option<(u32, Option<u32>)>,
     },
     /// Cmd-click on a URL in a terminal on a server: it may point at the
     /// server itself, so whoever knows the connection opens it.
@@ -579,8 +581,8 @@ impl TerminalView {
         match link {
             Link::Url(url) if self.local => cx.open_url(&url),
             Link::Url(url) => cx.emit(TerminalViewEvent::OpenUrl(url)),
-            Link::Path { path, line, column } => {
-                cx.emit(TerminalViewEvent::OpenPath { path, line, column })
+            Link::Path { path, line, column, end } => {
+                cx.emit(TerminalViewEvent::OpenPath { path, line, column, end })
             }
         }
     }
@@ -1171,7 +1173,8 @@ mod tests {
             Some(Link::Path {
                 path: PathBuf::from("/tmp/a.rs"),
                 line: None,
-                column: None
+                column: None,
+                end: None,
             })
         );
         cx.simulate_mouse_down(cell(0, 1), MouseButton::Right, none);

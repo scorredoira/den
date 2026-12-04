@@ -29,7 +29,7 @@ impl Definitions {
         let origin = Range::new(Position::new(at.line, chars.start as u32), Position::new(at.line, chars.end as u32));
         let (target_uri, target) = match link {
             Link::Url(url) => (url.parse().ok()?, Position::default()),
-            Link::Path { path, line, column } => (
+            Link::Path { path, line, column, .. } => (
                 file_uri(&path)?,
                 Position::new(line.unwrap_or(1).saturating_sub(1), column.unwrap_or(1).saturating_sub(1)),
             ),

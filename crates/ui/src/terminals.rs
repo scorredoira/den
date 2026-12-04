@@ -44,6 +44,8 @@ pub enum TerminalAreaEvent {
         path: PathBuf,
         line: Option<u32>,
         column: Option<u32>,
+        /// Where a range ends (`path:40-49`): its line and its column.
+        end: Option<(u32, Option<u32>)>,
     },
     /// A message for the status bar.
     Message(SharedString),
@@ -418,10 +420,11 @@ impl TerminalArea {
             TerminalViewEvent::TitleChanged => cx.notify(),
             TerminalViewEvent::Exited => this.remove(term, window, cx),
             TerminalViewEvent::Focused => this.select(term, cx),
-            TerminalViewEvent::OpenPath { path, line, column } => cx.emit(TerminalAreaEvent::OpenPath {
+            TerminalViewEvent::OpenPath { path, line, column, end } => cx.emit(TerminalAreaEvent::OpenPath {
                 path: path.clone(),
                 line: *line,
                 column: *column,
+                end: *end,
             }),
             TerminalViewEvent::OpenUrl(url) => this.open_url(url.clone(), cx),
         });

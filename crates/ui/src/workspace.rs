@@ -636,8 +636,8 @@ impl Workspace {
                 window,
                 |this, _, event: &TerminalAreaEvent, window, cx| match event {
                     TerminalAreaEvent::Hide => this.set_terminals_visible(false, window, cx),
-                    TerminalAreaEvent::OpenPath { path, line, column } => {
-                        this.open_terminal_path(path.clone(), *line, *column, window, cx)
+                    TerminalAreaEvent::OpenPath { path, line, column, end } => {
+                        this.open_terminal_path(path.clone(), *line, *column, *end, window, cx)
                     }
                     TerminalAreaEvent::Message(message) => {
                         this.message = Some(message.clone());
@@ -1106,9 +1106,9 @@ impl Workspace {
         if let Some(word) = url.strip_prefix("word:") {
             match self.link_in(word, 0, dir) {
                 Some((ui_term::links::Link::Url(url), _)) => cx.open_url(&url),
-                Some((ui_term::links::Link::Path { path, line, column }, _)) => {
-                    let goto = Position::new(line.unwrap_or(1).saturating_sub(1), column.unwrap_or(1).saturating_sub(1));
-                    self.open_at(normalize(&path), goto, window, cx);
+                Some((ui_term::links::Link::Path { path, line, column, end }, _)) => {
+                    let (from, to) = link_place(line, column, end);
+                    self.show(normalize(&path), from, to, true, window, cx);
                 }
                 None => {}
             }
@@ -1310,6 +1310,7 @@ impl Workspace {
         path: PathBuf,
         line: Option<u32>,
         column: Option<u32>,
+        end: Option<(u32, Option<u32>)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1324,8 +1325,8 @@ impl Workspace {
         } else if self.local && (is_dir || !shown_in_den(&path)) {
             crate::file_viewer::open(&path, cx);
         } else {
-            let goto = Position::new(line.unwrap_or(1).saturating_sub(1), column.unwrap_or(1).saturating_sub(1));
-            self.open_at(path, goto, window, cx);
+            let (from, to) = link_place(line, column, end);
+            self.show(path, from, to, true, window, cx);
         }
     }
 
@@ -1993,6 +1994,21 @@ fn symbols_of(response: anyhow::Result<Response>, no_server: &'static str) -> Re
 /// Where a jump leaves its line: a third of the way down, with what leads
 /// to it above and room for what follows.
 const JUMP_AT: f32 = 1. / 3.;
+
+/// Where a clicked `path[:line[:column]][-line[:column]]` puts the cursor
+/// and, for a range, where its selection ends: to the end of the line
+/// without a column. Lines and columns there are 1-based.
+fn link_place(line: Option<u32>, column: Option<u32>, end: Option<(u32, Option<u32>)>) -> (Position, Option<Position>) {
+    let from = Position::new(line.unwrap_or(1).saturating_sub(1), column.unwrap_or(1).saturating_sub(1));
+    let to = end.map(|(line, column)| {
+        let column = match column {
+            Some(column) => column.saturating_sub(1),
+            None => u32::MAX,
+        };
+        Position::new(line.saturating_sub(1), column)
+    });
+    (from, to)
+}
 
 /// After a jump: if `line` wasn't well inside the view, scrolls to put it
 /// at `JUMP_AT`. With `always`, it moves even if it's visible: a freshly

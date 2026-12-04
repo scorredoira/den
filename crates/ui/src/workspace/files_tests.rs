@@ -329,3 +329,24 @@ fn a_deleted_file_marks_its_tab(cx: &mut TestAppContext) {
         assert!(!this.tabs[0].deleted);
     }));
 }
+
+/// A `path:2-3` clicked in a terminal opens with the cursor at line 2 and
+/// lines 2 to 3 selected, to the end of the last.
+#[gpui_kit::test]
+fn a_terminal_range_selects_its_lines(cx: &mut TestAppContext) {
+    let (workspace, cx) = workspace(cx);
+    let editor = cx.update(|window, cx| workspace.update(cx, |this, cx| {
+        let editor = add_tab(this, "/files-test/a.txt", "one\ntwo\nthree\nfour\n", window, cx);
+        this.activate(0, window, cx);
+        this.open_terminal_path(PathBuf::from("/files-test/a.txt"), Some(2), None, Some((3, None)), window, cx);
+        editor
+    }));
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let state = editor.read(cx);
+        assert_eq!(state.cursor_position(), Position::new(1, 0));
+        let (anchor, cursor) = state.selections()[0];
+        let text = state.text();
+        assert_eq!(text.slice(cursor.min(anchor)..cursor.max(anchor)).to_string(), "two\nthree");
+    });
+}
