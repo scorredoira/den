@@ -511,8 +511,15 @@ impl TerminalView {
     /// Link (path or URL) at a point, looking at the whole logical line.
     /// First as if the rows whose text reaches the edge went on in the next
     /// one; if that finds nothing, only across the rows the terminal wrapped.
+    /// An OSC 8 hyperlink there goes first: what it shows may not be its URI.
     fn link_at(&self, point: AlacPoint, cx: &App) -> Option<HoveredLink> {
         let terminal = self.terminal.read(cx);
+        if let Some((uri, cells)) = terminal.hyperlink_at(point) {
+            return Some(HoveredLink {
+                link: Link::Url(uri),
+                cells,
+            });
+        }
         let cwd = terminal.cwd();
         let joined = terminal.logical_line(point.line, true);
         let wrapped = terminal.logical_line(point.line, false);
@@ -1180,6 +1187,25 @@ mod tests {
         cx.simulate_mouse_down(cell(0, 1), MouseButton::Right, none);
         cx.simulate_mouse_up(cell(0, 1), MouseButton::Right, none);
         assert_eq!(link(cx), None);
+    }
+
+    /// An OSC 8 hyperlink opens its URI, not what it shows, and takes in
+    /// the next row when the application broke it there.
+    #[gpui_kit::test]
+    fn hyperlinks_open_their_uri(cx: &mut TestAppContext) {
+        let text = b"see \x1b]8;;https://example.com/auth\x1b\\Click\x1b]8;;\x1b\\\r\n\x1b]8;;https://example.com/auth\x1b\\here\x1b]8;;\x1b\\ now";
+        let (terminal, _, sender) = terminal(cx, text);
+        std::mem::forget(sender);
+        let (view, cx) = cx.add_window_view(|window, cx| TerminalView::new(terminal, false, window, cx));
+        cx.run_until_parked();
+        let cell = cells(&view, cx);
+        cx.simulate_mouse_move(cell(1, 1), None, Modifiers::command());
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.hovered_link.as_ref().map(|hovered| hovered.link.clone()), Some(Link::Url("https://example.com/auth".into())));
+            assert_eq!(view.link_cells(), vec![(Line(0), 4..9), (Line(1), 0..4)]);
+        });
+        cx.simulate_mouse_move(cell(1, 6), None, Modifiers::command());
+        view.read_with(cx, |view, _| assert!(view.hovered_link.is_none()));
     }
 
     /// Shift-click extends the selection to where it's clicked.

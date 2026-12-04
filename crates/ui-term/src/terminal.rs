@@ -531,6 +531,42 @@ impl Terminal {
         (text, cells)
     }
 
+    /// The URI of the OSC 8 hyperlink at `point`, and the cells showing it:
+    /// those with the same URI in the rows around that have it too, since an
+    /// application that breaks a long link itself opens it again on each row.
+    pub fn hyperlink_at(&self, point: AlacPoint) -> Option<(String, Vec<AlacPoint>)> {
+        let grid = self.term.grid();
+        if point.line < grid.topmost_line() || point.line > grid.bottommost_line() {
+            return None;
+        }
+        let uri = grid[point].hyperlink()?.uri().to_string();
+        let cols = grid.columns();
+        let cells_in = |line: Line| -> Vec<AlacPoint> {
+            (0..cols)
+                .filter(|&col| grid[line][Column(col)].hyperlink().is_some_and(|link| link.uri() == uri))
+                .map(|col| AlacPoint::new(line, Column(col)))
+                .collect()
+        };
+        let mut start = point.line;
+        while start > grid.topmost_line() && !cells_in(start - 1).is_empty() {
+            start -= 1;
+        }
+        let mut cells = Vec::new();
+        let mut line = start;
+        loop {
+            let row = cells_in(line);
+            if row.is_empty() {
+                break;
+            }
+            cells.extend(row);
+            if line >= grid.bottommost_line() {
+                break;
+            }
+            line += 1i32;
+        }
+        Some((uri, cells))
+    }
+
     pub fn columns(&self) -> usize {
         self.term.grid().columns()
     }
