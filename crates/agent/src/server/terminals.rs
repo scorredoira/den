@@ -50,6 +50,9 @@ pub(super) struct AgentTerm {
     /// and up to which output it was checked.
     pub(super) blocked: bool,
     pub(super) checked: Instant,
+    /// Whether the screen, checked with `blocked`, shows subagents of the
+    /// agent's still running (see `agy_subagents`).
+    pub(super) subagents: bool,
     /// Its foreground process when last looked at, with its executable (an
     /// `exec` keeps the pid), and the coding agent it runs (`claude`,
     /// `codex`…), if one, with its pid and command line: the foreground
@@ -197,6 +200,7 @@ pub(super) fn start(state: &Shared, term: TermId, group: String, cwd: PathBuf, (
         settled,
         blocked: false,
         checked: Instant::now(),
+        subagents: false,
         foreground: None,
         foreground_executable: None,
         agent: None,

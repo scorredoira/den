@@ -4,7 +4,7 @@
 
 use crate::blocked;
 use super::*;
-use super::{claude::{claude_title, claude_working}, terminals::bottom_lines};
+use super::{claude::{agy_subagents, claude_title, claude_working}, terminals::bottom_lines};
 
 /// A task is working while its terminals produced output less than this long ago.
 const WORKING_WINDOW: Duration = Duration::from_secs(2);
@@ -26,10 +26,14 @@ impl AgentTerm {
     /// `claude_working`): its redraws (on a resize, a reconnect, a status
     /// line) are not work. Anything else works while its output keeps
     /// coming, with no pause of `QUIET`, for `WORK_BURST`, past what it
-    /// printed on starting up.
+    /// printed on starting up. The Antigravity CLI (`agy`) also works while
+    /// its screen shows subagents running, which update it only now and then.
     pub(super) fn working(&self) -> bool {
         if let Some(working) = self.claude_title().and_then(claude_working) {
             return working;
+        }
+        if self.subagents && self.agent.as_deref() == Some("agy") {
+            return true;
         }
         self.settled
             && self.last_output.elapsed() < WORKING_WINDOW
@@ -101,7 +105,9 @@ impl State {
             let mut entry = entry.locked();
             if entry.checked != entry.last_output && entry.last_output.elapsed() >= QUIET {
                 entry.checked = entry.last_output;
-                entry.blocked = blocked::is_blocked(&bottom_lines(&entry.emulator));
+                let lines = bottom_lines(&entry.emulator);
+                entry.blocked = blocked::is_blocked(&lines);
+                entry.subagents = agy_subagents(&lines);
             }
             if entry.blocked {
                 now.insert(entry.group.clone());

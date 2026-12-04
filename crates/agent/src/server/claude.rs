@@ -62,6 +62,17 @@ pub(super) fn agent_process(foreground: u32, processes: &[(u32, u32, String)]) -
         .find(|(_, args)| agent_name(args).is_some())
 }
 
+/// Whether the Antigravity CLI's screen shows subagents running: its status
+/// line, the last line, ends in `· 3 subagent(s)` while they do.
+pub(super) fn agy_subagents(lines: &[String]) -> bool {
+    lines.last().is_some_and(|line| {
+        line.trim_end()
+            .strip_suffix(" subagent(s)")
+            .and_then(|rest| rest.rsplit(' ').next())
+            .is_some_and(|count| count.parse::<u32>().is_ok_and(|count| count > 0))
+    })
+}
+
 /// Claude Code's title: what it's doing after `✳` or a spinner (braille,
 /// or half circles from 2.1.2xx on).
 pub(super) fn claude_title(title: &str) -> bool {
@@ -224,7 +235,17 @@ fn shell_quote(value: &str) -> String {
 
 #[cfg(test)]
 mod restart_tests {
-    use super::{ClaudeSession, Shell, agent_name, claude_title, claude_working, resume_command_in, resumed_session, windows_words};
+    use super::{ClaudeSession, Shell, agent_name, agy_subagents, claude_title, claude_working, resume_command_in, resumed_session, windows_words};
+
+    #[test]
+    fn agy_subagents_on_its_status_line() {
+        let screen = |last: &str| vec!["  ● Agent(research: Auth) · Gemini 4 Neon  Reading file · 15m37s".to_string(), last.to_string()];
+        assert!(agy_subagents(&screen("? for shortcuts        auto · Gemini 4 Neon · high · 3 subagent(s)")));
+        assert!(agy_subagents(&screen("? for shortcuts        auto · Gemini 4 Neon · high · 1 subagent(s)   ")));
+        assert!(!agy_subagents(&screen("? for shortcuts        auto · Gemini 4 Neon · high")));
+        assert!(!agy_subagents(&screen("? for shortcuts        auto · Gemini 4 Neon · high · 0 subagent(s)")));
+        assert!(!agy_subagents(&[]));
+    }
 
     #[test]
     fn tells_the_agents_apart() {
