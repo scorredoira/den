@@ -350,3 +350,30 @@ fn a_terminal_range_selects_its_lines(cx: &mut TestAppContext) {
         assert_eq!(text.slice(cursor.min(anchor)..cursor.max(anchor)).to_string(), "two\nthree");
     });
 }
+
+/// A Cmd-click on a path in the editor opens it from inside the editor's
+/// own click: the jump waits for the click to end, as it reads that
+/// editor to remember where it was.
+#[gpui_kit::test]
+fn a_path_clicked_in_the_editor_opens(cx: &mut TestAppContext) {
+    let (workspace, cx) = workspace(cx);
+    let editor = cx.update(|window, cx| workspace.update(cx, |this, cx| {
+        let editor = add_tab(this, "/files-test/a.txt", "one\ntwo\n", window, cx);
+        add_tab(this, "/files-test/b.txt", "three\nfour\n", window, cx);
+        this.activate(0, window, cx);
+        editor
+    }));
+    cx.run_until_parked();
+    let params = lsp_types::ShowDocumentParams {
+        uri: "file:///files-test/b.txt".parse().unwrap(),
+        external: None,
+        take_focus: None,
+        selection: None,
+    };
+    cx.update(|window, cx| {
+        let weak = workspace.downgrade();
+        editor.update(cx, |_, cx| assert!(crate::definition::show_document(weak, &params, window, cx)));
+    });
+    cx.run_until_parked();
+    workspace.read_with(cx, |this, _| assert_eq!(this.active, Some(1)));
+}

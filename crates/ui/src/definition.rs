@@ -90,7 +90,15 @@ pub fn show_document(workspace: WeakEntity<Workspace>, params: &ShowDocumentPara
     };
     let at = params.selection.map(|range| range.start).unwrap_or_default();
     let goto = gpui_kit::component::input::Position::new(at.line, at.character);
-    workspace.update(cx, |workspace, cx| workspace.open_at_place(path, goto, window, cx)).is_ok()
+    if workspace.upgrade().is_none() {
+        return false;
+    }
+    // Called from the editor's click: the jump reads that editor to
+    // remember where it was, so it waits for the click to end.
+    window.defer(cx, move |window, cx| {
+        let _ = workspace.update(cx, |workspace, cx| workspace.open_at_place(path, goto, window, cx));
+    });
+    true
 }
 
 /// `path` as a `file://` URI.
