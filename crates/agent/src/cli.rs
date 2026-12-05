@@ -120,6 +120,10 @@ keyboard stays in the terminal unless --focus.
                       it clears them.
   den workspaces      lists the workspaces open on every server: working,
                       waiting (asking something) or finished unseen.
+  den agents [--json] the terminals running a coding agent (Claude Code,
+                      Codex, agy…) on this machine, in every workspace: id,
+                      state (working, waiting or idle), agent, workspace and
+                      title. Works outside den's terminals too.
   den term list       the workspace's terminals: id, title, `*` the active.
   den term new [--right | --down] [--focus] [<command>...]
                       opens a terminal (a new tab, or split from this
@@ -508,6 +512,51 @@ pub fn term(args: &[String]) -> Result<()> {
             eprint!("{USAGE}");
             std::process::exit(2);
         }
+    }
+}
+
+/// `den agents`: the agent's own list, so it needs neither the app nor one of
+/// den's terminals (a service on the machine reads and types in them by id).
+pub fn agents(args: &[String]) -> Result<()> {
+    let json = match args {
+        [] => false,
+        [flag] if flag == "--json" => true,
+        _ => bail!("usage: den agents [--json]"),
+    };
+    let response = smol::block_on(connect()?.request(Request::AgentList))?;
+    let Response::Agents(agents) = response else {
+        bail!("unexpected response from the agent: {response:?}");
+    };
+    if json {
+        let list: Vec<serde_json::Value> = agents
+            .iter()
+            .map(|agent| {
+                serde_json::json!({
+                    "term": agent.term,
+                    "state": agent_state(agent),
+                    "agent": agent.name,
+                    "workspace": agent.group,
+                    "title": agent.title,
+                })
+            })
+            .collect();
+        println!("{}", serde_json::Value::Array(list));
+        return Ok(());
+    }
+    for agent in &agents {
+        let title = agent.title.as_deref().unwrap_or("");
+        println!("{}\t{}\t{}\t{}\t{title}", agent.term, agent_state(agent), agent.name, agent.group);
+    }
+    Ok(())
+}
+
+fn agent_state(agent: &proto::AgentInfo) -> &'static str {
+    if agent.blocked {
+        "waiting"
+    } else if agent.working {
+        "working"
+    } else {
+        "idle"
     }
 }
 
