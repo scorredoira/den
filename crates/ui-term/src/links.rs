@@ -65,6 +65,77 @@ pub fn link_at(line: &str, col: usize, cwd: Option<&Path>, local: bool) -> Optio
     plausible.then_some((Link::Path { path, line, column, end: to }, range))
 }
 
+/// What an OSC 8 hyperlink's URI opens: a `file://` URI, the file in the
+/// editor at the line its fragment (`#L12`, `#L12C5`, `#L40-L49`) or its
+/// `:line[:column]` end names; anything else, as a URL.
+pub fn hyperlink(uri: &str) -> Link {
+    let Some(rest) = uri.strip_prefix("file://") else {
+        return Link::Url(uri.to_string());
+    };
+    // The host, if any (`file://host/path`), is this machine's.
+    let Some(slash) = rest.find('/') else {
+        return Link::Url(uri.to_string());
+    };
+    let rest = &rest[slash..];
+    let (rest, fragment) = match rest.split_once('#') {
+        Some((rest, fragment)) => (rest, Some(fragment)),
+        None => (rest, None),
+    };
+    let decoded = percent_decode(rest);
+    let (word, mut end) = split_end(&decoded);
+    let (path, mut line, mut column) = split_position(word);
+    if let Some((from, to)) = fragment.and_then(fragment_position) {
+        (line, column) = (Some(from.0), from.1);
+        end = to;
+    }
+    Link::Path {
+        path: PathBuf::from(path),
+        line,
+        column,
+        end,
+    }
+}
+
+/// A line and, if given, its column.
+type Point = (u32, Option<u32>);
+
+/// `L12`, `L12C5`, `L40-L49` or `L40-49`: where it starts and ends.
+fn fragment_position(fragment: &str) -> Option<(Point, Option<Point>)> {
+    fn point(text: &str) -> Option<Point> {
+        let text = text.strip_prefix('L').unwrap_or(text);
+        match text.split_once('C') {
+            Some((line, column)) => Some((line.parse().ok()?, Some(column.parse().ok()?))),
+            None => Some((text.parse().ok()?, None)),
+        }
+    }
+    match fragment.split_once('-') {
+        Some((from, to)) => Some((point(from)?, Some(point(to)?))),
+        None => Some((point(fragment)?, None)),
+    }
+}
+
+/// `%20` and the like, back to their bytes.
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let mut value = None;
+        if bytes[i] == b'%' {
+            let hex = bytes.get(i + 1..i + 3).and_then(|hex| std::str::from_utf8(hex).ok());
+            value = hex.and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        }
+        if let Some(value) = value {
+            out.push(value);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// Splits `path:40-49` (or `path:3:5-4:2`) into `path:40` and where the
 /// range ends. A `-` with no line before it is part of the name.
 fn split_end(word: &str) -> (&str, Option<(u32, Option<u32>)>) {
@@ -128,6 +199,22 @@ mod tests {
         assert_eq!(split_end("src/my-file.rs"), ("src/my-file.rs", None));
         assert_eq!(split_end("src/a-12.rs:3"), ("src/a-12.rs:3", None));
         assert_eq!(split_end("src/a.rs:40-x"), ("src/a.rs:40-x", None));
+    }
+
+    #[test]
+    fn file_hyperlinks_open_in_the_editor() {
+        let path = |path: &str, line, column, end| Link::Path {
+            path: PathBuf::from(path),
+            line,
+            column,
+            end,
+        };
+        assert_eq!(hyperlink("file:///a/b%20c.go"), path("/a/b c.go", None, None, None));
+        assert_eq!(hyperlink("file://host/a/b.go#L169-L177"), path("/a/b.go", Some(169), None, Some((177, None))));
+        assert_eq!(hyperlink("file:///a/b.go#L3C5"), path("/a/b.go", Some(3), Some(5), None));
+        assert_eq!(hyperlink("file:///a/b.go:12:4"), path("/a/b.go", Some(12), Some(4), None));
+        assert_eq!(hyperlink("file:///a/b.go:40-49"), path("/a/b.go", Some(40), None, Some((49, None))));
+        assert_eq!(hyperlink("https://example.com/x"), Link::Url("https://example.com/x".into()));
     }
 
     #[test]

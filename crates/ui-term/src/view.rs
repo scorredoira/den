@@ -28,7 +28,7 @@ use crate::{
     element::{GridLayout, TerminalElement, grid_point},
     find,
     keys::to_esc_str,
-    links::{Link, link_at},
+    links::{Link, hyperlink, link_at},
     terminal::{Terminal, TerminalEvent},
 };
 
@@ -516,7 +516,7 @@ impl TerminalView {
         let terminal = self.terminal.read(cx);
         if let Some((uri, cells)) = terminal.hyperlink_at(point) {
             return Some(HoveredLink {
-                link: Link::Url(uri),
+                link: hyperlink(&uri),
                 cells,
             });
         }
