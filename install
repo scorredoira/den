@@ -9,25 +9,31 @@ dir="$(cd "$(dirname "$0")" && pwd)"
 # The same lint check as CI: a warning stops the install here instead of the
 # release's build later.
 cargo clippy --locked --quiet --manifest-path "$dir/Cargo.toml" --workspace --all-targets -- -D warnings
-cargo build --release --quiet --manifest-path "$dir/Cargo.toml" -p ui -p agent
+cargo build --locked --release --quiet --manifest-path "$dir/Cargo.toml" -p ui -p agent
 linux="$dir/target/x86_64-unknown-linux-musl/release/den-agent"
+linux_built=0
 if command -v cargo-zigbuild >/dev/null; then
   # The musl target lives in rustup's toolchain; a Rust from Homebrew earlier
   # in PATH doesn't have it.
   rustc="$(rustup which rustc 2>/dev/null || true)"
-  PATH="${rustc:+${rustc%/*}:}$PATH" cargo zigbuild --quiet --release -p agent --target x86_64-unknown-linux-musl \
-    --manifest-path "$dir/Cargo.toml" 2>/dev/null || echo "warning: could not build the agent for Linux" >&2
+  if PATH="${rustc:+${rustc%/*}:}$PATH" cargo zigbuild --locked --quiet --release -p agent --target x86_64-unknown-linux-musl \
+    --manifest-path "$dir/Cargo.toml" 2>/dev/null; then
+    linux_built=1
+  else
+    echo "warning: could not build the agent for Linux" >&2
+  fi
 fi
 
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$dir/Cargo.toml" | head -1)"
+short_version="${version%%-*}"
 build="$(git -C "$dir" rev-parse --short HEAD 2>/dev/null || echo 0)"
 app="$dir/target/release/Den.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$dir/target/release/den" "$dir/target/release/den-agent" "$app/Contents/MacOS/"
-[ -f "$linux" ] && cp "$linux" "$app/Contents/Resources/den-agent-linux-x86_64"
+[ "$linux_built" = 1 ] && [ -f "$linux" ] && cp "$linux" "$app/Contents/Resources/den-agent-linux-x86_64"
 cp "$dir/packaging/macos/den.icns" "$app/Contents/Resources/"
-sed -e "s/@VERSION@/$version/" -e "s/@BUILD@/$build/" "$dir/packaging/macos/Info.plist" > "$app/Contents/Info.plist"
+sed -e "s/@VERSION@/$short_version/" -e "s/@BUILD@/$build/" "$dir/packaging/macos/Info.plist" > "$app/Contents/Info.plist"
 
 # With a certificate (Developer ID or Apple Development) the app has a stable
 # identity and macOS doesn't ask for permissions again on every install;
@@ -38,11 +44,17 @@ codesign --force --sign "${identity:--}" "$app/Contents/MacOS/den-agent"
 codesign --force --sign "${identity:--}" "$app"
 echo "signed: ${identity:-ad hoc}"
 
-# Install into a separate folder and swap it in all at once.
-rm -rf /Applications/Den.app.new
+# Install into a separate folder and swap it in, keeping the old one until the swap succeeds.
+rm -rf /Applications/Den.app.new /Applications/.Den.app.old
 ditto "$app" /Applications/Den.app.new
-rm -rf /Applications/Den.app
-mv /Applications/Den.app.new /Applications/Den.app
+if [ -e /Applications/Den.app ]; then
+  mv /Applications/Den.app /Applications/.Den.app.old
+fi
+if ! mv /Applications/Den.app.new /Applications/Den.app; then
+  [ -e /Applications/.Den.app.old ] && mv /Applications/.Den.app.old /Applications/Den.app
+  exit 1
+fi
+rm -rf /Applications/.Den.app.old
 echo "installed: /Applications/Den.app ($version, $build)"
 
 # The staging copy is not left behind: Spotlight would list it beside the

@@ -53,9 +53,12 @@ impl Core {
                 if let Some(page) = self.pages.get_mut(&vm) {
                     page.contexts.insert(id, debugged);
                 }
-                // A document that started before Chrome had the script for new
-                // ones (a navigation right after the page was found) gets it now.
-                if context["auxData"]["isDefault"] == true {
+                // Only debugged origins get the Alt+click binding and listener.
+                if debugged && context["auxData"]["isDefault"] == true {
+                    let needs_binding = self.pages.get_mut(&vm).is_some_and(|page| !std::mem::replace(&mut page.alt_click_bound, true));
+                    if needs_binding {
+                        self.call_in_background(event.session.clone(), "Runtime.addBinding", json!({ "name": PICK_BINDING }));
+                    }
                     let expression = json!({ "expression": ALT_CLICK_SCRIPT, "silent": true, "contextId": id });
                     self.call_in_background(event.session.clone(), "Runtime.evaluate", expression);
                 }
@@ -90,7 +93,14 @@ impl Core {
             }
             "Overlay.inspectNodeRequested" => self.on_inspect_requested(vm, params)?,
             "Runtime.bindingCalled" if values::str_of(params, "name") == PICK_BINDING => {
-                self.on_alt_click(vm)?
+                let context = params["executionContextId"].as_i64();
+                let allowed = self.client.is_some()
+                    && self.pages.get(&vm).is_some_and(|page| {
+                        context.is_some_and(|id| page.contexts.get(&id) == Some(&true))
+                    });
+                if allowed {
+                    self.on_alt_click(vm)?;
+                }
             }
             "Runtime.consoleAPICalled" => self.on_console(vm, params),
             "Runtime.exceptionThrown" => self.on_exception_thrown(vm, params),
@@ -142,6 +152,7 @@ impl Core {
                 run_to: false,
                 pause_request: None,
                 last_exception: None,
+                alt_click_bound: false,
             },
         );
         // Every page is enabled, whatever it shows: a page decides by the
@@ -161,20 +172,29 @@ impl Core {
             self.cdp.call(Some(&session), method, params).with_context(|| format!("set up vm {vm}"))?;
         }
         // every node keeps the stack that made it, for inspect; on a page held at its start
-        // these can wait for it to run, so they go without waiting, before it is let run
-        self.call_in_background(Some(session.clone()), "DOM.enable", json!({}));
-        self.call_in_background(Some(session.clone()), "DOM.setNodeStackTracesEnabled", json!({ "enable": true }));
-        // Alt+click in the page picks the element, as inspect does
-        self.call_in_background(Some(session.clone()), "Runtime.addBinding", json!({ "name": PICK_BINDING }));
-        // a script for every new document is only kept with the Page domain on
-        self.call_in_background(Some(session.clone()), "Page.enable", json!({}));
-        self.call_in_background(
-            Some(session.clone()),
-            "Page.addScriptToEvaluateOnNewDocument",
-            json!({ "source": ALT_CLICK_SCRIPT }),
-        );
-        if !waiting {
-            // a page already loaded gets it now
+        // these can wait for it to run, so they go without waiting, before it is let run;
+        // on a page already running, wait so navigation does not race stack-trace capture.
+        let dom_setup = [
+            ("DOM.enable", json!({})),
+            ("DOM.setNodeStackTracesEnabled", json!({ "enable": true })),
+            ("Page.enable", json!({})),
+        ];
+        if waiting {
+            for (method, params) in dom_setup {
+                self.call_in_background(Some(session.clone()), method, params);
+            }
+        } else {
+            for (method, params) in dom_setup {
+                self.cdp.call(Some(&session), method, params).with_context(|| format!("set up vm {vm}"))?;
+            }
+        }
+        // Install Alt+click only on already-loaded debugged pages; future
+        // navigations to a debugged origin get it in `executionContextCreated`.
+        if !waiting && self.debugged_url(values::str_of(info, "url")) {
+            if let Some(page) = self.pages.get_mut(&vm) {
+                page.alt_click_bound = true;
+            }
+            self.call_in_background(Some(session.clone()), "Runtime.addBinding", json!({ "name": PICK_BINDING }));
             self.call_in_background(
                 Some(session.clone()),
                 "Runtime.evaluate",

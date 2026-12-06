@@ -25,9 +25,9 @@ socket="$demo/agent.sock"
 pid=""
 
 cleanup() {
-  [ -n "$pid" ] && kill "$pid" 2>/dev/null
+  [ -n "$pid" ] && kill "$pid" 2>/dev/null || true
   for agent in "$demo"/*.sock; do
-    lsof -t "$agent" 2>/dev/null | xargs kill 2>/dev/null
+    lsof -t "$agent" 2>/dev/null | xargs kill 2>/dev/null || true
   done
   sleep 1
   rm -rf "$demo"

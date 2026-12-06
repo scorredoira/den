@@ -350,7 +350,7 @@ fn is_assignment(expr: &str) -> bool {
                     index += 1;
                 }
             }
-            Some('=') => return chars.get(index + 1) != Some(&'='),
+            Some('=') => return !matches!(chars.get(index + 1), Some('=' | '>')),
             _ => return false,
         }
     }
@@ -367,6 +367,7 @@ mod tests {
         assert!(is_assignment("a.b[0] = x"));
         assert!(is_assignment("a[b[1]].c=2"));
         assert!(!is_assignment("a == 1"));
+        assert!(!is_assignment("a => a + 1"));
         assert!(!is_assignment("a.b()"));
         assert!(!is_assignment("f(a = 1)"));
         assert!(!is_assignment("1 = 2"));

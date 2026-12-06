@@ -48,7 +48,7 @@ pub fn resolve_url(base: &str, relative: &str) -> String {
     if let Some(rest) = relative.strip_prefix("//") {
         return format!("{scheme}://{rest}");
     }
-    let authority_end = rest.find('/').unwrap_or(rest.len());
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let origin = format!("{scheme}://{}", &rest[..authority_end]);
     let path = rest[authority_end..].split(['?', '#']).next().unwrap_or("");
     let joined = if relative.starts_with('/') {
@@ -75,8 +75,8 @@ pub fn resolve_url(base: &str, relative: &str) -> String {
     format!("{origin}/{}{query}", parts.join("/"))
 }
 
-/// Where an `http(s)` URL's server listens.
-pub fn address(url: &str) -> Result<SocketAddr> {
+/// Where an `http(s)` URL's server may listen (both IPv4 and IPv6 loopback for `localhost`).
+pub fn addresses(url: &str) -> Result<Vec<SocketAddr>> {
     let (rest, default_port) = if let Some(rest) = url.strip_prefix("http://") {
         (rest, 80)
     } else if let Some(rest) = url.strip_prefix("https://") {
@@ -86,25 +86,33 @@ pub fn address(url: &str) -> Result<SocketAddr> {
     };
     let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let authority = &rest[..authority_end];
+    let hostport = authority.rsplit('@').next().unwrap_or(authority);
     let host = host(url).context("a URL without a host")?;
-    let port_text = if authority.starts_with('[') {
-        authority.split_once("]:").map(|(_, port)| port)
+    let port_text = if hostport.starts_with('[') {
+        hostport.split_once("]:").map(|(_, port)| port)
     } else {
-        authority.rsplit_once(':').map(|(_, port)| port)
+        hostport.rsplit_once(':').map(|(_, port)| port)
     };
     let port = match port_text {
         Some(port) => port.parse::<u16>().with_context(|| format!("{port:?} is not a port"))?,
         None => default_port,
     };
-    // Chrome resolves localhost and its subdomains to the loopback itself;
+    // Chrome resolves localhost and its subdomains to either loopback;
     // the system resolver may not know `app.localhost`.
-    let connect_host =
-        if host == "localhost" || host.ends_with(".localhost") { "127.0.0.1".to_string() } else { host.clone() };
-    (connect_host.as_str(), port)
+    if host == "localhost" || host.ends_with(".localhost") {
+        return Ok(vec![
+            SocketAddr::from(([127, 0, 0, 1], port)),
+            SocketAddr::from(([0, 0, 0, 0, 0, 0, 0, 1], port)),
+        ]);
+    }
+    let list: Vec<SocketAddr> = (host.as_str(), port)
         .to_socket_addrs()
-        .with_context(|| format!("resolve {connect_host}"))?
-        .next()
-        .with_context(|| format!("{connect_host} has no address"))
+        .with_context(|| format!("resolve {host}"))?
+        .collect();
+    if list.is_empty() {
+        bail!("{host} has no address");
+    }
+    Ok(list)
 }
 
 /// The text of a `data:` or `http:` URL.
@@ -155,17 +163,37 @@ fn http_get(url: &str) -> Result<String> {
     let rest = &url["http://".len()..];
     let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let authority = &rest[..authority_end];
+    let host_header = authority.rsplit('@').next().unwrap_or(authority);
     let path = rest[authority_end..].split('#').next().unwrap_or("");
-    let path = if path.is_empty() { "/" } else { path };
+    let path = if path.is_empty() {
+        "/".to_string()
+    } else if path.starts_with('?') {
+        format!("/{path}")
+    } else {
+        path.to_string()
+    };
     let deadline = Instant::now() + TOTAL_TIME;
-    let address = address(url)?;
+    let addresses = addresses(url)?;
     let timeout = Duration::from_secs(10);
-    let mut stream =
-        TcpStream::connect_timeout(&address, timeout).with_context(|| format!("connect to {authority}"))?;
+    let mut last_err = None;
+    let mut connected = None;
+    for address in addresses {
+        match TcpStream::connect_timeout(&address, timeout) {
+            Ok(stream) => {
+                connected = Some(stream);
+                break;
+            }
+            Err(err) => last_err = Some(err),
+        }
+    }
+    let mut stream = match connected {
+        Some(stream) => stream,
+        None => return Err(last_err.unwrap()).with_context(|| format!("connect to {host_header}")),
+    };
     stream.set_read_timeout(Some(timeout)).context("set the read timeout")?;
     stream.set_write_timeout(Some(timeout)).context("set the write timeout")?;
     let request = format!(
-        "GET {path} HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\nAccept-Encoding: identity\r\nUser-Agent: den-chrome\r\n\r\n"
+        "GET {path} HTTP/1.1\r\nHost: {host_header}\r\nConnection: close\r\nAccept-Encoding: identity\r\nUser-Agent: den-chrome\r\n\r\n"
     );
     stream.write_all(request.as_bytes()).context("send the request")?;
     let response = read_response(&mut stream, url, deadline)?;
@@ -246,7 +274,8 @@ fn dechunk(mut body: &[u8]) -> Result<Vec<u8>> {
             return Ok(out);
         }
         out.extend_from_slice(body.get(..size).context("a chunk is cut short")?);
-        body = body.get(size + 2..).context("a chunk is cut short")?;
+        let next = size.checked_add(2).context("a chunk is cut short")?;
+        body = body.get(next..).context("a chunk is cut short")?;
     }
 }
 
@@ -289,6 +318,11 @@ mod tests {
         assert_eq!(resolve_url(base, "/a.map"), "http://localhost:8080/a.map");
         assert_eq!(resolve_url(base, "//other/a.map"), "http://other/a.map");
         assert_eq!(resolve_url(base, "data:application/json,{}"), "data:application/json,{}");
+        assert_eq!(resolve_url("http://localhost:8080?v=1", "a.map"), "http://localhost:8080/a.map");
+        let addrs = addresses("http://localhost:8080/").unwrap();
+        assert!(addrs.contains(&SocketAddr::from(([127, 0, 0, 1], 8080))));
+        assert!(addrs.contains(&SocketAddr::from(([0, 0, 0, 0, 0, 0, 0, 1], 8080))));
+        assert_eq!(addresses("http://user:pass@127.0.0.1:9090/a").unwrap(), [SocketAddr::from(([127, 0, 0, 1], 9090))]);
     }
 
     #[test]

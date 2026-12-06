@@ -141,14 +141,15 @@ impl Core {
 
     // ---- running and stepping ----
 
-    /// Resumes a VM the client sees stopped: `resumed` first, then Chrome.
+    /// Resumes a VM the client sees stopped: Chrome first, then clear state and emit `resumed`.
     pub(super) fn resume_stopped(&mut self, vm: u64, method: &str, params: Value) -> Result<()> {
-        let page = self.pages.get_mut(&vm).with_context(|| format!("no vm {vm}"))?;
-        page.stop = None;
-        page.paused = None;
+        self.page_call(vm, method, params)?;
+        if let Some(page) = self.pages.get_mut(&vm) {
+            page.stop = None;
+            page.paused = None;
+        }
         self.refs.retain(|_, entry| entry.vm != vm);
         self.out.send(&json!({ "event": "resumed", "vm": vm }));
-        self.page_call(vm, method, params)?;
         Ok(())
     }
 
@@ -156,10 +157,11 @@ impl Core {
         let vm = self.stopped_vm(request)?;
         let lines = self.frame_lines(vm)?;
         let (depth, at) = (lines.len(), lines.first().cloned().flatten());
+        self.resume_stopped(vm, step_method(kind), json!({}))?;
         if let Some(page) = self.pages.get_mut(&vm) {
             page.step = Some(Step { kind, depth, at, lines, count: 0 });
         }
-        self.resume_stopped(vm, step_method(kind), json!({}))
+        Ok(())
     }
 
     /// The original line of each frame of a paused page, frame 0 first.
@@ -212,14 +214,15 @@ impl Core {
                 Some(json!({ "scriptId": id, "lineNumber": line_number, "columnNumber": column_number }))
             })
             .with_context(|| format!("no code at {file}:{line} in this page"))?;
-        if let Some(page) = self.pages.get_mut(&vm) {
-            page.run_to = true;
-        }
         self.resume_stopped(
             vm,
             "Debugger.continueToLocation",
             json!({ "location": location, "targetCallFrames": "any" }),
-        )
+        )?;
+        if let Some(page) = self.pages.get_mut(&vm) {
+            page.run_to = true;
+        }
+        Ok(())
     }
 
     // ---- Chrome's events ----
@@ -238,7 +241,29 @@ impl Core {
         };
         // Before a script with a source map runs: its breakpoints were placed
         // when it was parsed, an event that comes before this one.
-        if reason == "instrumentation" || self.client.is_none() || !script_debugged {
+        if reason == "instrumentation" || self.client.is_none() {
+            return self.resume_quietly(vm);
+        }
+        if !script_debugged {
+            let (step_active, pause_request) = self
+                .pages
+                .get(&vm)
+                .map(|page| (page.step.is_some(), page.pause_request))
+                .unwrap_or((false, None));
+            if step_active {
+                return self.step_landed(vm);
+            }
+            if let Some(any) = pause_request {
+                if any && !self.pause_any {
+                    if let Some(page) = self.pages.get_mut(&vm) {
+                        page.pause_request = None;
+                    }
+                    return self.resume_quietly(vm);
+                }
+                self.resume_quietly(vm)?;
+                let _ = self.page_call(vm, "Debugger.pause", json!({}));
+                return Ok(());
+            }
             return self.resume_quietly(vm);
         }
 

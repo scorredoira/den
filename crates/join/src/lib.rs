@@ -64,8 +64,21 @@ const TAIL_LINES: usize = 20;
 pub fn run(args: &[String]) -> Result<()> {
     let (port, page, commands) = parse_args(args)?;
     let names = names(&commands);
-    // held until every program has its own: none is given twice
-    let held = commands.iter().map(|_| free_port()).collect::<Result<Vec<_>>>()?;
+    // held until every program has its own: none is given twice, nor `port` itself
+    let mut held = Vec::with_capacity(commands.len());
+    let mut skipped = Vec::new();
+    for _ in &commands {
+        loop {
+            let listener = free_port()?;
+            if port != 0 && listener.local_addr()?.port() == port {
+                skipped.push(listener);
+                continue;
+            }
+            held.push(listener);
+            break;
+        }
+    }
+    drop(skipped);
     let mut programs = Vec::new();
     for ((argv, name), listener) in commands.iter().zip(names).zip(&held) {
         let free = listener.local_addr()?.port();
@@ -207,8 +220,9 @@ pub(crate) fn serve(programs: Vec<Program>, port: u16, page: bool, stop: &Atomic
 
     let listener = listen(port).with_context(|| format!("could not listen on port {port}"))?;
     listener.set_nonblocking(true)?;
+    let bound = listener.local_addr().map_or(port, |addr| addr.port());
     let names: Vec<&str> = kids.0.iter().map(|kid| kid.name.as_str()).collect();
-    eprintln!("den debug join: debugging {} on 127.0.0.1:{port}", names.join(", "));
+    eprintln!("den debug join: debugging {} on 127.0.0.1:{bound}", names.join(", "));
 
     let (tx, rx) = mpsc::channel();
     let done = Arc::new(AtomicBool::new(false));

@@ -12,24 +12,37 @@ dir="$(cd "$(dirname "$0")" && pwd)"
 cargo build --quiet --manifest-path "$dir/Cargo.toml"
 # The agent for Linux servers, uploaded over SSH when needed.
 linux="$dir/target/x86_64-unknown-linux-musl/release/den-agent"
+linux_built=0
 if command -v cargo-zigbuild >/dev/null; then
-  cargo zigbuild --quiet --release -p agent --target x86_64-unknown-linux-musl \
-    --manifest-path "$dir/Cargo.toml" 2>/dev/null || echo "warning: could not build the agent for Linux" >&2
+  rustc="$(rustup which rustc 2>/dev/null || true)"
+  if PATH="${rustc:+${rustc%/*}:}$PATH" cargo zigbuild --quiet --release -p agent --target x86_64-unknown-linux-musl \
+    --manifest-path "$dir/Cargo.toml" 2>/dev/null; then
+    linux_built=1
+  else
+    echo "warning: could not build the agent for Linux" >&2
+  fi
 fi
 if [ "$1" = task ]; then
   exec "$dir/target/debug/den-agent" "$@"
 fi
 builds="$HOME/Library/Application Support/den/builds"
 stamp="$(stat -f %m "$dir/target/debug/den")-$(stat -f %m "$dir/target/debug/den-agent")"
-[ -f "$linux" ] && stamp="$stamp-$(stat -f %m "$linux")"
+[ "$linux_built" = 1 ] && [ -f "$linux" ] && stamp="$stamp-$(stat -f %m "$linux")"
 copy="$builds/$stamp"
 if [ ! -x "$copy/den" ]; then
-  mkdir -p "$copy.part"
-  cp -p "$dir/target/debug/den" "$dir/target/debug/den-agent" "$copy.part/"
-  [ -f "$linux" ] && cp -p "$linux" "$copy.part/den-agent-linux-x86_64"
-  mv "$copy.part" "$copy"
+  part="$copy.$$.part"
+  mkdir -p "$part"
+  cp -p "$dir/target/debug/den" "$dir/target/debug/den-agent" "$part/"
+  [ "$linux_built" = 1 ] && [ -f "$linux" ] && cp -p "$linux" "$part/den-agent-linux-x86_64"
+  if ! mv "$part" "$copy" 2>/dev/null; then
+    rm -rf "$part"
+    [ -x "$copy/den" ] || exit 1
+  fi
 fi
 for old in "$builds"/*; do
-  [ "$old" = "$copy" ] || rm -rf "$old"
+  case "$old" in
+    "$copy"|*.part) ;;
+    *) rm -rf "$old" ;;
+  esac
 done
 exec "$copy/den" "$@"

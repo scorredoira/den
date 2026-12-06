@@ -170,9 +170,12 @@ fn install(destination: &str, agents: &Path, step: &dyn Fn(&'static str)) -> Res
         run(
             destination,
             // Old versions are deleted: an agent still using them doesn't notice.
+            // Each upload writes to a PID-unique `.part` file so concurrent
+            // connections don't overwrite or delete each other's upload.
             &format!(
-                "mkdir -p {REMOTE_DIR} && {unpack} > {remote}.part && chmod +x {remote}.part && mv {remote}.part {remote} \
-                 && find {REMOTE_DIR} -maxdepth 1 -name \"den-agent-*\" ! -path {remote} -delete"
+                "mkdir -p {REMOTE_DIR} && part=\"{remote}.$$.part\" \
+                 && ({{ {unpack} > \"$part\" && chmod +x \"$part\" && mv \"$part\" {remote}; }} || {{ rm -f \"$part\"; exit 1; }}) \
+                 && find {REMOTE_DIR} -maxdepth 1 -name \"den-agent-*\" ! -path {remote} ! -name \"*.part\" -delete"
             ),
             Some(&payload),
         )

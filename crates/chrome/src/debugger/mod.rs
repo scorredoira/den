@@ -17,6 +17,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
         mpsc::{Receiver, Sender},
     },
     thread,
@@ -71,11 +72,13 @@ pub enum Input {
 const PICK_BINDING: &str = "__denInspect";
 const ALT_CLICK_SCRIPT: &str = r#"(() => {
   if (window.__denAltClick) return;
-  Object.defineProperty(window, "__denAltClick", { value: true });
+  const controller = new AbortController();
+  const opts = { capture: true, signal: controller.signal };
+  Object.defineProperty(window, "__denAltClick", { value: { stop() { controller.abort(); } }, configurable: true });
   const alt = (e) => e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey;
   const keep = (e) => { if (alt(e)) { e.preventDefault(); e.stopImmediatePropagation(); } };
   for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup", "auxclick", "dblclick"]) {
-    addEventListener(type, keep, true);
+    addEventListener(type, keep, opts);
   }
   addEventListener("click", (e) => {
     if (!alt(e)) return;
@@ -83,7 +86,14 @@ const ALT_CLICK_SCRIPT: &str = r#"(() => {
     e.stopImmediatePropagation();
     Object.defineProperty(window, "__denPicked", { value: e.target, configurable: true, writable: true });
     __denInspect("");
-  }, true);
+  }, opts);
+})()"#;
+const ALT_CLICK_CLEANUP: &str = r#"(() => {
+  if (window.__denAltClick && typeof window.__denAltClick.stop === "function") {
+    window.__denAltClick.stop();
+  }
+  delete window.__denAltClick;
+  delete window.__denPicked;
 })()"#;
 
 /// The connected client, written to by the bridge's threads.
@@ -282,6 +292,8 @@ struct Page {
     /// The exception of the last exception stop, so its `exceptionThrown`
     /// isn't printed again.
     last_exception: Option<String>,
+    /// Whether `__denInspect` binding / Alt+click listener was installed on this page.
+    alt_click_bound: bool,
 }
 
 struct Ref {
@@ -313,6 +325,8 @@ pub struct Core {
     app_tabs: HashSet<String>,
     /// The app showed, and every tab of it has closed since: the bridge ends.
     app_closed: bool,
+    /// Signals background polling threads (e.g. `open_when_listening`) to stop.
+    stopped: Arc<AtomicBool>,
 }
 
 impl Core {
@@ -338,6 +352,7 @@ impl Core {
             resolved: Resolved::default(),
             app_tabs: HashSet::new(),
             app_closed: false,
+            stopped: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -402,12 +417,24 @@ impl Core {
     /// The bridge ends: so does the Chrome it launched, every window of it;
     /// in a Chrome it found running, the tabs of the app close.
     fn close_app(&mut self) {
+        self.stopped.store(true, Ordering::Relaxed);
         // Chrome may go before it answers: nothing to tell then
         if self.settings.launched {
             let _ = self.cdp.call(None, "Browser.close", json!({}));
             return;
         }
-        for target in self.app_tabs.drain() {
+        let closed = std::mem::take(&mut self.app_tabs);
+        for page in self.pages.values() {
+            if page.alt_click_bound && !closed.contains(&page.target) {
+                let _ = self.cdp.call(
+                    Some(&page.session),
+                    "Runtime.evaluate",
+                    json!({ "expression": ALT_CLICK_CLEANUP, "silent": true }),
+                );
+                let _ = self.cdp.call(Some(&page.session), "Runtime.removeBinding", json!({ "name": PICK_BINDING }));
+            }
+        }
+        for target in closed {
             let _ = self.cdp.call(None, "Target.closeTarget", json!({ "targetId": target }));
         }
     }
@@ -454,6 +481,7 @@ impl Core {
         self.apply_exceptions();
         self.pause_any = false;
         self.refs.clear();
+        let _ = self.set_inspecting(false);
         let vms: Vec<u64> = self.pages.keys().copied().collect();
         for vm in vms {
             let Some(page) = self.pages.get_mut(&vm) else { continue };
@@ -653,16 +681,20 @@ impl Core {
     }
 
     fn open_when_listening(&self, url: String) -> Result<()> {
-        let address = fetch::address(&url)?;
+        let addresses = fetch::addresses(&url)?;
         let inputs = self.inputs.clone();
+        let stopped = self.stopped.clone();
         thread::Builder::new()
             .name("chrome-open".into())
             .spawn(move || {
-                while TcpStream::connect_timeout(&address, LISTEN_POLL).is_err() {
+                while !stopped.load(Ordering::Relaxed) {
+                    if addresses.iter().any(|address| TcpStream::connect_timeout(address, LISTEN_POLL).is_ok()) {
+                        // the receiver is gone only when the bridge has ended
+                        let _ = inputs.send(Input::Open(url));
+                        return;
+                    }
                     thread::sleep(LISTEN_POLL);
                 }
-                // the receiver is gone only when the bridge has ended
-                let _ = inputs.send(Input::Open(url));
             })
             .context("start waiting for the page's server")?;
         Ok(())

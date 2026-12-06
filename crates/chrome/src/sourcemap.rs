@@ -28,7 +28,7 @@ pub struct SourceMap {
     lines: Vec<Vec<Segment>>,
     /// For each source: the first generated position of each original line.
     starts: Vec<BTreeMap<u32, (u32, u32)>>,
-    by_file: HashMap<String, usize>,
+    by_file: HashMap<String, Vec<usize>>,
 }
 
 /// An original position: a file of the root and a 0-based line.
@@ -96,10 +96,10 @@ impl SourceMap {
                 }
             }
         }
-        let mut by_file = HashMap::new();
+        let mut by_file: HashMap<String, Vec<usize>> = HashMap::new();
         for (index, file) in files.iter().enumerate() {
             if let Some(file) = file {
-                by_file.entry(file.clone()).or_insert(index);
+                by_file.entry(file.clone()).or_default().push(index);
             }
         }
         Ok(SourceMap { files, lines, starts, by_file })
@@ -136,9 +136,11 @@ impl SourceMap {
     /// first generated position of that line, or of the next line with code.
     /// Returns the original line used too.
     pub fn generated(&self, file: &str, line: u32) -> Option<(u32, (u32, u32))> {
-        let source = *self.by_file.get(file)?;
-        let (line, position) = self.starts[source].range(line..).next()?;
-        Some((*line, *position))
+        let sources = self.by_file.get(file)?;
+        sources
+            .iter()
+            .filter_map(|&source| self.starts[source].range(line..).next().map(|(&line, &position)| (line, position)))
+            .min()
     }
 }
 
@@ -197,14 +199,14 @@ fn decode_mappings(mappings: &str, sources: usize) -> Result<Vec<Vec<Segment>>> 
             let fields = decode_vlq(segment).with_context(|| format!("mappings line {}", index + 1))?;
             match fields.len() {
                 1 => {
-                    gen_column += fields[0];
+                    gen_column = gen_column.checked_add(fields[0]).context("mappings column overflow")?;
                     segments.push(Segment { column: to_u32(gen_column)?, source: NONE, line: 0 });
                 }
                 4 | 5 => {
-                    gen_column += fields[0];
-                    source += fields[1];
+                    gen_column = gen_column.checked_add(fields[0]).context("mappings column overflow")?;
+                    source = source.checked_add(fields[1]).context("mappings source overflow")?;
                     // the original column and the name are not used
-                    line += fields[2];
+                    line = line.checked_add(fields[2]).context("mappings line overflow")?;
                     if source < 0 || source as usize >= sources {
                         bail!("mappings line {}: source {source} is out of range", index + 1);
                     }
@@ -230,7 +232,7 @@ fn decode_vlq(text: &str) -> Result<Vec<i64>> {
     let mut shift = 0;
     for byte in text.bytes() {
         let digit = base64_digit(byte).with_context(|| format!("{:?} is not base64", byte as char))? as i64;
-        if shift > 60 {
+        if shift >= 60 {
             bail!("a VLQ value is too long");
         }
         value |= (digit & 31) << shift;
@@ -332,6 +334,19 @@ mod tests {
         assert_eq!(resolve_file("../../client/scl/a.ts", &dir), Some("client/scl/a.ts".into()));
         // without the bundle's folder, ../scl/a.ts is scl/a.ts, which is not a file here
         assert_eq!(resolve_file("../scl/a.ts", &dir), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn duplicate_resolved_sources_keep_all_mappings() {
+        let dir = std::env::temp_dir().join(format!("den-chrome-dup-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("src/a.ts"), "x").unwrap();
+        // line 0: source 0 line 0; line 1: source 1 line 5
+        let map = r#"{"version":3,"sources":["src/a.ts?v=1","src/a.ts?v=2"],"mappings":"AAAA;ACKA"}"#;
+        let map = SourceMap::parse(map, &dir, &mut Resolved::default()).unwrap();
+        assert_eq!(map.generated("src/a.ts", 0), Some((0, (0, 0))));
+        assert_eq!(map.generated("src/a.ts", 5), Some((5, (1, 0))));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
