@@ -152,8 +152,9 @@ impl Workspace {
         let line = state.text().to_string().lines().nth(cursor.line as usize)?.to_string();
         let offset = line.char_indices().nth(cursor.character as usize).map_or(line.len(), |(byte, _)| byte);
         // A cursor just past the name counts too.
+        let prev = line[..offset].char_indices().next_back().map(|(byte, _)| byte);
         let span = debug::expression_span(&line, offset)
-            .or_else(|| offset.checked_sub(1).and_then(|before| debug::expression_span(&line, before)))?;
+            .or_else(|| prev.and_then(|before| debug::expression_span(&line, before)))?;
         Some(line[span].to_string())
     }
 

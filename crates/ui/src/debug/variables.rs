@@ -287,12 +287,11 @@ impl Debugger {
             InputEvent::Blur => this.finish_value_edit(None, cx),
             _ => {}
         });
-        self._subscriptions.push(subscription);
         input.update(cx, |input, cx| {
             input.focus(window, cx);
             input.select_all(window, cx);
         });
-        self.value_edit = Some(ValueEdit { key, target, input });
+        self.value_edit = Some(ValueEdit { key, target, input, _subscription: subscription });
         cx.notify();
     }
 

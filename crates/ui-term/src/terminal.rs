@@ -536,7 +536,7 @@ impl Terminal {
     /// application that breaks a long link itself opens it again on each row.
     pub fn hyperlink_at(&self, point: AlacPoint) -> Option<(String, Vec<AlacPoint>)> {
         let grid = self.term.grid();
-        if point.line < grid.topmost_line() || point.line > grid.bottommost_line() {
+        if point.line < grid.topmost_line() || point.line > grid.bottommost_line() || point.column.0 >= grid.columns() {
             return None;
         }
         let uri = grid[point].hyperlink()?.uri().to_string();

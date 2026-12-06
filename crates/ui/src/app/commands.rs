@@ -570,9 +570,11 @@ fn debug_command(
                     return Task::ready(Err(DEBUG_USAGE.to_string()));
                 }
             }
+            let Some(deadline) = Instant::now().checked_add(wait) else {
+                return Task::ready(Err("wait duration is too large".to_string()));
+            };
             let debugger = debugger.downgrade();
             return cx.spawn(async move |_, cx| {
-                let deadline = Instant::now() + wait;
                 loop {
                     let reached = debugger
                         .read_with(cx, |debugger, _| debugger.reached(what).then(|| debugger.state().to_string()))

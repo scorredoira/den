@@ -567,7 +567,7 @@ impl TerminalView {
         for cell in &hovered.cells {
             let col = cell.column.0;
             match cells.last_mut() {
-                Some((line, cols)) if *line == cell.line => cols.end = col + 1,
+                Some((line, cols)) if *line == cell.line && cols.end == col => cols.end = col + 1,
                 _ => cells.push((cell.line, col..col + 1)),
             }
         }

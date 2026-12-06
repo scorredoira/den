@@ -72,15 +72,16 @@ pub fn hyperlink(uri: &str) -> Link {
     let Some(rest) = uri.strip_prefix("file://") else {
         return Link::Url(uri.to_string());
     };
+    let (rest, fragment) = match rest.split_once('#') {
+        Some((rest, fragment)) => (rest, Some(fragment)),
+        None => (rest, None),
+    };
+    let rest = rest.split_once('?').map_or(rest, |(path, _)| path);
     // The host, if any (`file://host/path`), is this machine's.
     let Some(slash) = rest.find('/') else {
         return Link::Url(uri.to_string());
     };
     let rest = &rest[slash..];
-    let (rest, fragment) = match rest.split_once('#') {
-        Some((rest, fragment)) => (rest, Some(fragment)),
-        None => (rest, None),
-    };
     let decoded = percent_decode(rest);
     let (word, mut end) = split_end(&decoded);
     let (path, mut line, mut column) = split_position(word);
@@ -214,6 +215,8 @@ mod tests {
         assert_eq!(hyperlink("file:///a/b.go#L3C5"), path("/a/b.go", Some(3), Some(5), None));
         assert_eq!(hyperlink("file:///a/b.go:12:4"), path("/a/b.go", Some(12), Some(4), None));
         assert_eq!(hyperlink("file:///a/b.go:40-49"), path("/a/b.go", Some(40), None, Some((49, None))));
+        assert_eq!(hyperlink("file:///a/b.go?v=1#L5"), path("/a/b.go", Some(5), None, None));
+        assert_eq!(hyperlink("file://host#a/b"), Link::Url("file://host#a/b".into()));
         assert_eq!(hyperlink("https://example.com/x"), Link::Url("https://example.com/x".into()));
     }
 

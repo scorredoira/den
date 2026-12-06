@@ -204,6 +204,7 @@ pub struct BreakpointEdit {
     pub line: u32,
     pub kind: EditKind,
     pub input: Entity<InputState>,
+    _subscription: Subscription,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -236,6 +237,7 @@ struct ValueEdit {
     key: String,
     target: String,
     input: Entity<InputState>,
+    _subscription: Subscription,
 }
 
 pub struct Debugger {
@@ -807,9 +809,8 @@ impl Debugger {
                 this.finish_breakpoint_edit(true, cx);
             }
         });
-        self._subscriptions.push(subscription);
         input.update(cx, |input, cx| input.focus(window, cx));
-        self.edit = Some(BreakpointEdit { path, line, kind, input });
+        self.edit = Some(BreakpointEdit { path, line, kind, input, _subscription: subscription });
         cx.notify();
     }
 
@@ -966,7 +967,8 @@ fn is_word(c: char) -> bool {
 /// up to the word under the mouse), in bytes, for hovering.
 pub fn expression_span(line: &str, offset: usize) -> Option<std::ops::Range<usize>> {
     let chars: Vec<(usize, char)> = line.char_indices().collect();
-    let at = line[..offset.min(line.len())].chars().count();
+    let offset = line.floor_char_boundary(offset.min(line.len()));
+    let at = line[..offset].chars().count();
     if at >= chars.len() || !is_word(chars[at].1) {
         return None;
     }
@@ -1126,5 +1128,8 @@ mod tests {
         let line = "  ñ = café.total";
         let at = line.find("total").unwrap();
         assert_eq!(&line[expression_span(line, at).unwrap()], "café.total");
+        // Mid-character byte offset inside multibyte `é` must not panic.
+        let mid_e = line.find('é').unwrap() + 1;
+        assert_eq!(&line[expression_span(line, mid_e).unwrap()], "café");
     }
 }
