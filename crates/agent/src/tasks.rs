@@ -224,7 +224,8 @@ fn setup(repo: &Path, script: &Path, path: &Path, name: &str) -> Result<()> {
 /// stays, and them with it). A worktree git holds (locked, or in the middle
 /// of a rebase, merge, cherry-pick, revert or bisect) is refused unless `force`.
 pub fn remove(path: &Path, force: bool) -> Result<()> {
-    let repo = main_checkout(path)?;
+    let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let repo = main_checkout(&path)?;
     let task = worktrees(&repo)?
         .into_iter()
         .find(|task| task.path == path)
@@ -232,14 +233,16 @@ pub fn remove(path: &Path, force: bool) -> Result<()> {
     if task.main {
         bail!("the main checkout cannot be removed");
     }
-    if !force {
-        let held = held(&repo, path);
-        if !held.is_empty() {
-            bail!("git is holding it: {}", held.join(", "));
-        }
+    let held = held(&repo, &path);
+    if !force && !held.is_empty() {
+        bail!("git is holding it: {}", held.join(", "));
+    }
+    if force && held.contains(&"locked") {
+        let path_text = dunce::simplified(&path).to_string_lossy().into_owned();
+        git(&repo, &["worktree", "unlock", &path_text])?;
     }
     let merged = task.branch.as_deref().is_some_and(|branch| merged(&repo, branch));
-    crate::fs::trash(path)?;
+    crate::fs::trash(&path)?;
     git(&repo, &["worktree", "prune"])?;
     if worktrees(&repo)?.iter().any(|task| task.path == path) {
         bail!("it went to the Trash, but git still lists the worktree");
@@ -260,6 +263,7 @@ fn merged(repo: &Path, branch: &str) -> bool {
 
 /// What git is holding the worktree at `path` for, in words.
 fn held(repo: &Path, path: &Path) -> Vec<&'static str> {
+    let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let mut held = Vec::new();
     let list = git(repo, &["worktree", "list", "--porcelain"]).unwrap_or_default();
     for block in list.split("\n\n") {
@@ -271,7 +275,7 @@ fn held(repo: &Path, path: &Path) -> Vec<&'static str> {
             held.push("locked");
         }
     }
-    let Ok(dir) = git(path, &["rev-parse", "--absolute-git-dir"]) else {
+    let Ok(dir) = git(&path, &["rev-parse", "--absolute-git-dir"]) else {
         return held;
     };
     let dir = PathBuf::from(dir.trim());
@@ -314,9 +318,18 @@ fn run_script(repo: &Path, script: &Path, args: &[&str], deadline: std::time::Du
     #[cfg(windows)]
     let mut command = crate::platform::script_command(script);
     command.args(args);
-    // A group of its own, so that ending it ends what it started too.
+    // A session (and process group) of its own, so that ending it ends what
+    // it started too, and an interactive shell has no controlling terminal to
+    // stop on (SIGTTIN/SIGTTOU).
     #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    unsafe {
+        std::os::unix::process::CommandExt::pre_exec(&mut command, || {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
     let mut child = command
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
@@ -505,7 +518,9 @@ mod tests {
         let locked = create(&repo, "locked").unwrap();
         run(&repo, &["worktree", "lock", &locked.path.to_string_lossy()]);
         assert!(remove(&locked.path, false).unwrap_err().to_string().contains("locked"));
-        run(&repo, &["worktree", "unlock", &locked.path.to_string_lossy()]);
+        remove(&locked.path, true).unwrap();
+        assert!(!locked.path.exists());
+        assert_eq!(worktrees(&repo).unwrap().len(), 1);
 
         let merging = create(&repo, "merging").unwrap();
         let dir = git(&merging.path, &["rev-parse", "--absolute-git-dir"]).unwrap();
@@ -513,7 +528,7 @@ mod tests {
         assert!(remove(&merging.path, false).unwrap_err().to_string().contains("merge under way"));
         remove(&merging.path, true).unwrap();
         assert!(!merging.path.exists());
-        remove(&locked.path, false).unwrap();
+        assert_eq!(worktrees(&repo).unwrap().len(), 1);
     }
 
     /// fish or nu can't run the sh command line: only their PATH is used.

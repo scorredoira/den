@@ -79,6 +79,11 @@ pub fn replace(exe: &Path, handover: &Handover) -> anyhow::Error {
     for fd in open_fds() {
         set_cloexec(fd, !kept.contains(&fd));
     }
+    // Always clear CLOEXEC on handed-over descriptors even if `open_fds()`
+    // could not list them (e.g. a minimal container without `/dev/fd`).
+    for &fd in &kept {
+        set_cloexec(fd, false);
+    }
     use std::os::unix::process::CommandExt as _;
     let err = std::process::Command::new(exe).arg("daemon").env(ENV, &file).exec();
     for fd in kept {
@@ -146,10 +151,14 @@ pub fn own(fd: RawFd) -> std::os::fd::OwnedFd {
 
 #[cfg(unix)]
 fn write(handover: &Handover) -> Result<PathBuf> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+
     let dir = proto::state_dir()?;
     std::fs::create_dir_all(&dir)?;
     let path = dir.join(format!("handover-{}", std::process::id()));
-    let mut out = std::io::BufWriter::new(File::create(&path)?);
+    let _ = std::fs::remove_file(&path);
+    let file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path)?;
+    let mut out = std::io::BufWriter::new(file);
     let header = Header { listener: handover.listener, next_term: handover.next_term, terms: handover.terms.len(), ide: handover.ide.clone() };
     proto::write_frame(&mut out, &header)?;
     for term in &handover.terms {
@@ -171,7 +180,8 @@ fn read(path: &Path) -> Result<Handover> {
 /// This process's open descriptors past stdin, stdout and stderr.
 #[cfg(unix)]
 fn open_fds() -> Vec<RawFd> {
-    let Ok(entries) = std::fs::read_dir("/dev/fd") else {
+    let entries = std::fs::read_dir("/dev/fd").or_else(|_| std::fs::read_dir("/proc/self/fd"));
+    let Ok(entries) = entries else {
         return Vec::new();
     };
     entries

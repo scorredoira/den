@@ -170,9 +170,16 @@ pub(super) fn save_for_restart(state: &State) {
 
 /// Written beside it and renamed, so dying while writing leaves the last one.
 fn write_restart_file(bytes: &[u8]) {
+    use std::io::Write as _;
+
     let saved = restart_file().and_then(|path| {
         let partial = path.with_extension("partial");
-        std::fs::write(&partial, bytes)?;
+        let _ = std::fs::remove_file(&partial);
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        options.open(&partial)?.write_all(bytes)?;
         Ok(std::fs::rename(partial, path)?)
     });
     if let Err(err) = saved {

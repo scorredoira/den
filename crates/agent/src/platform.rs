@@ -226,9 +226,26 @@ pub fn process_env(pid: u32, name: &str) -> Option<String> {
         return None;
     }
     buffer.truncate(size);
-    let argc = i32::from_ne_bytes(buffer.get(..4)?.try_into().ok()?);
-    let strings = buffer[4..].split(|byte| *byte == 0).filter(|string| !string.is_empty());
-    env_value(strings.skip(1 + argc.max(0) as usize), name)
+    parse_procargs2_env(&buffer, name)
+}
+
+/// Parses a `KERN_PROCARGS2` buffer without dropping empty `argv` elements.
+#[cfg(target_os = "macos")]
+fn parse_procargs2_env(buffer: &[u8], name: &str) -> Option<String> {
+    let argc = i32::from_ne_bytes(buffer.get(..4)?.try_into().ok()?).max(0) as usize;
+    let rest = &buffer[4..];
+    // Skip `exec_path` and its trailing NUL alignment padding.
+    let exec_end = rest.iter().position(|&byte| byte == 0)?;
+    let mut rest = &rest[exec_end..];
+    while let Some(after) = rest.strip_prefix(&[0]) {
+        rest = after;
+    }
+    // Skip exactly `argc` NUL-terminated arguments (empty ones are a single NUL).
+    for _ in 0..argc {
+        let end = rest.iter().position(|&byte| byte == 0)?;
+        rest = &rest[end + 1..];
+    }
+    env_value(rest.split(|&byte| byte == 0), name)
 }
 
 /// A variable of a process's environment.
@@ -628,5 +645,17 @@ mod tests {
         let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
         let read = super::process_cwd(std::process::id()).map(|path| path.canonicalize().unwrap());
         assert_eq!(read, Some(cwd));
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn reads_env_past_empty_argv_entries() {
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&3i32.to_ne_bytes());
+        buf.extend_from_slice(b"/usr/bin/claude\0\0\0\0");
+        buf.extend_from_slice(b"claude\0--prompt\0\0");
+        buf.extend_from_slice(b"CLAUDE_CONFIG_DIR=/tmp/custom\0HOME=/Users/me\0");
+        assert_eq!(super::parse_procargs2_env(&buf, "CLAUDE_CONFIG_DIR").as_deref(), Some("/tmp/custom"));
+        assert_eq!(super::parse_procargs2_env(&buf, "HOME").as_deref(), Some("/Users/me"));
     }
 }

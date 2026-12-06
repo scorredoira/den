@@ -255,24 +255,24 @@ pub fn rename(task: &Path, path: &Path, text: &str, line: u32, column: u32, name
     if result.is_null() {
         bail!("{}: there's nothing to rename here", language.name);
     }
-    // `changes` (by URI) or `documentChanges` (each file's edits, or an
-    // operation on a file).
+    // `documentChanges` takes precedence over `changes` per the LSP spec.
     let mut edits: Vec<(PathBuf, &Value)> = Vec::new();
-    if let Some(changes) = result["changes"].as_object() {
+    if let Some(doc_changes) = result["documentChanges"].as_array() {
+        for change in doc_changes {
+            if change.get("kind").is_some() {
+                bail!("Not renamed: it would create, rename or delete files too, which den doesn't do");
+            }
+            let file = change["textDocument"]["uri"].as_str().unwrap_or_default();
+            edits.push((path_from_uri(file).with_context(|| format!("bad URI {file}"))?, &change["edits"]));
+        }
+    } else if let Some(changes) = result["changes"].as_object() {
         for (file, file_edits) in changes {
             edits.push((path_from_uri(file).with_context(|| format!("bad URI {file}"))?, file_edits));
         }
     }
-    for change in result["documentChanges"].as_array().map(Vec::as_slice).unwrap_or_default() {
-        if change.get("kind").is_some() {
-            bail!("Not renamed: it would create, rename or delete files too, which den doesn't do");
-        }
-        let file = change["textDocument"]["uri"].as_str().unwrap_or_default();
-        edits.push((path_from_uri(file).with_context(|| format!("bad URI {file}"))?, &change["edits"]));
-    }
     let changes = edits.iter().map(|(_, edits)| edits.as_array().map_or(0, Vec::len)).sum();
     let mut current = None;
-    let mut others = Vec::new();
+    let mut others: std::collections::BTreeMap<PathBuf, String> = std::collections::BTreeMap::new();
     for (file, file_edits) in edits {
         if file == path {
             current = Some(server.apply(current.as_deref().unwrap_or(text), file_edits));
@@ -281,9 +281,14 @@ pub fn rename(task: &Path, path: &Path, text: &str, line: u32, column: u32, name
         if unsaved.contains(&file) {
             bail!("Not renamed: {} has unsaved changes; save it first", file.display());
         }
-        let bytes = std::fs::read(&file).with_context(|| format!("could not read {}", file.display()))?;
-        let old = String::from_utf8(bytes).map_err(|_| anyhow!("{} is not UTF-8 text", file.display()))?;
-        others.push((file, server.apply(&old, file_edits)));
+        let old = match others.remove(&file) {
+            Some(old) => old,
+            None => {
+                let bytes = std::fs::read(&file).with_context(|| format!("could not read {}", file.display()))?;
+                String::from_utf8(bytes).map_err(|_| anyhow!("{} is not UTF-8 text", file.display()))?
+            }
+        };
+        others.insert(file, server.apply(&old, file_edits));
     }
     for (file, new) in &others {
         crate::fs::write(file, new.as_bytes())?;
@@ -878,6 +883,7 @@ impl Server {
             ),
             _ => (&[][..], false),
         };
+        let truncated = items.len() > MAX_COMPLETIONS;
         let word_start = word_start(line_text, column);
         let (items, raw): (Vec<LspCompletion>, Vec<Value>) = items
             .iter()
@@ -909,7 +915,7 @@ impl Server {
                 Some((completion, item.clone()))
             })
             .unzip();
-        let incomplete = incomplete || result["items"].as_array().is_some_and(|items| items.len() > MAX_COMPLETIONS);
+        let incomplete = incomplete || truncated;
         (items, raw, incomplete)
     }
 

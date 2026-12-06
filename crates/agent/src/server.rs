@@ -672,27 +672,45 @@ fn handle(state: &Shared, conn: ConnId, request: Request) -> Result<Reply> {
     }
 }
 
-/// Pasted images are saved here and deleted after a day.
+/// Pasted images are saved here (private to this user) and deleted after a day.
 fn save_pasted_image(extension: &str, data: &[u8]) -> Result<PathBuf> {
+    use std::io::Write as _;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
     const KEEP: Duration = Duration::from_secs(24 * 60 * 60);
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+
     let extension: String = extension.chars().filter(char::is_ascii_alphanumeric).take(8).collect();
-    let dir = std::env::temp_dir().join(format!("{}-paste", proto::APP));
+    let dir = proto::state_dir()?.join("paste");
     std::fs::create_dir_all(&dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+    }
     for entry in std::fs::read_dir(&dir)?.flatten() {
-        let old = entry
-            .metadata()
-            .and_then(|meta| meta.modified())
-            .is_ok_and(|modified| modified.elapsed().unwrap_or_default() > KEEP);
+        let path = entry.path();
+        let old = std::fs::symlink_metadata(&path)
+            .ok()
+            .filter(|meta| meta.is_file())
+            .and_then(|meta| meta.modified().ok())
+            .is_some_and(|modified| modified.elapsed().unwrap_or_default() > KEEP);
         if old {
-            let _ = std::fs::remove_file(entry.path());
+            let _ = std::fs::remove_file(path);
         }
     }
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis();
-    let path = dir.join(format!("image-{stamp}.{extension}"));
-    std::fs::write(&path, data)?;
+    let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let path = dir.join(format!("image-{stamp}-{pid}-{seq}.{extension}"));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(&path)?.write_all(data)?;
     Ok(path)
 }
 

@@ -16,7 +16,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, OnceLock,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
     time::Duration,
@@ -52,6 +52,7 @@ struct Ide {
     selections: Mutex<HashMap<String, Value>>,
     clients: Mutex<Vec<Client>>,
     next: AtomicU64,
+    unauthorized_logged: AtomicBool,
 }
 
 /// A Claude Code connected, once it said where it runs.
@@ -84,6 +85,7 @@ pub fn start(host: Arc<dyn Host>, handed: Option<(TcpListener, String)>) -> Resu
         selections: Mutex::default(),
         clients: Mutex::default(),
         next: AtomicU64::new(1),
+        unauthorized_logged: AtomicBool::new(false),
     });
     let lock = json!({
         "pid": std::process::id(),
@@ -229,7 +231,8 @@ impl Ide {
     #[allow(clippy::result_large_err)]
     fn serve(self: &Arc<Self>, stream: TcpStream) -> Result<()> {
         let token = self.token.clone();
-        let mut socket = tungstenite::accept_hdr(stream.try_clone()?, |request: &Upgrade, mut response: Accepted| {
+        let unauthorized = AtomicBool::new(false);
+        let mut socket = match tungstenite::accept_hdr(stream.try_clone()?, |request: &Upgrade, mut response: Accepted| {
             let headers = request.headers();
             let authorized = headers.get("x-claude-code-ide-authorization").is_some_and(|value| value == token.as_str());
             // A browser always says where the page is from; Claude Code never does.
@@ -240,12 +243,21 @@ impl Ide {
                 }
                 Ok(response)
             } else {
+                unauthorized.store(true, Ordering::Relaxed);
                 let mut refused = ErrorResponse::new(None);
                 *refused.status_mut() = StatusCode::UNAUTHORIZED;
                 Err(refused)
             }
-        })
-        .map_err(|err| anyhow::anyhow!("handshake: {err}"))?;
+        }) {
+            Ok(socket) => socket,
+            Err(_) if unauthorized.load(Ordering::Relaxed) => {
+                if !self.unauthorized_logged.swap(true, Ordering::Relaxed) {
+                    eprintln!("Claude Code connection: unauthorized (further 401s suppressed)");
+                }
+                return Ok(());
+            }
+            Err(err) => return Err(anyhow::anyhow!("handshake: {err}")),
+        };
         // Reads wait a little, so what's to be sent doesn't wait for a read.
         stream.set_read_timeout(Some(Duration::from_millis(50)))?;
         let id = self.next.fetch_add(1, Ordering::Relaxed);
