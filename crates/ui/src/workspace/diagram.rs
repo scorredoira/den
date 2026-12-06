@@ -36,6 +36,7 @@ pub(super) fn with_diagrams(markdown: &str, font_size: f32, fit: Option<f32>) ->
         match rendered(&block) {
             Ok(svg) => {
                 // Within `fit` even rounded up.
+                let fit = fit.filter(|&fit| fit > 1.0);
                 let scale = fit.map_or(font_size / FONT, |fit| (font_size / FONT).min((fit - 1.0) / svg.width));
                 let scale = svg.scale(scale);
                 let _ = write!(
@@ -307,13 +308,14 @@ fn state_id<'a>(id: &'a str, line: &str) -> Result<&'a str, String> {
     Ok(id)
 }
 
-/// A label's lines: Mermaid breaks them with `<br>`.
+/// A label's lines: Mermaid breaks them with `<br>` or `\n`.
 fn lines_of(label: &str) -> Vec<String> {
     let label = label.trim();
     let label = label.strip_prefix('"').and_then(|l| l.strip_suffix('"')).unwrap_or(label);
     label
         .replace("<br/>", "<br>")
         .replace("<br />", "<br>")
+        .replace("\\n", "<br>")
         .split("<br>")
         .map(|line| line.trim().to_string())
         .collect()
@@ -2114,6 +2116,18 @@ mod tests {
     fn labels_are_escaped() {
         let svg = render("flowchart TD\n A[a < b & \"c\"] --> B").unwrap();
         assert!(svg.body.contains(">a &lt; b &amp; &quot;c&quot;</text>"));
+    }
+
+    #[test]
+    fn label_lines_break_on_br_and_escaped_newline() {
+        assert_eq!(lines_of("\"one\\ntwo\\nthree\""), ["one", "two", "three"]);
+        assert_eq!(lines_of("one<br>two<br/>three<br />four"), ["one", "two", "three", "four"]);
+        let svg = render(r#"flowchart TD
+ A["pdf (público)\nLibrería PDF en Go"] --> B"#)
+        .unwrap();
+        assert!(!svg.body.contains("\\n"));
+        assert!(svg.body.contains(">pdf (público)</text>"));
+        assert!(svg.body.contains(">Librería PDF en Go</text>"));
     }
 
     /// The preview asks for the diagram's image and gets an SVG that draws.
