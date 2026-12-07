@@ -9,6 +9,7 @@ pub mod windows_pipe;
 #[cfg(windows)]
 pub mod wsl;
 
+pub use platform::spawn_daemon;
 pub use ssh::{AGENT_LINUX_X86_64, connect_ssh};
 
 use std::{

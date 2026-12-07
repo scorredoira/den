@@ -73,6 +73,35 @@ impl Pty {
             cmd.env("CLAUDE_CODE_SSE_PORT", port.to_string());
         }
 
+        #[cfg(target_os = "macos")]
+        let child: Box<dyn Child + Send + Sync> =
+            if crate::launchd::pty_isolation_enabled()
+                && let Some(tty) = pair.master.tty_name()
+            {
+                match crate::launchd::spawn_pty(term, &tty, &cmd) {
+                    Ok(child) => Box::new(child),
+                    Err(err) => {
+                        eprintln!("launchd pty spawn failed, falling back: {err:#}");
+                        match pair.slave.spawn_command(cmd) {
+                            Ok(child) => child,
+                            Err(error) => {
+                                crate::platform::close_failed_pty(pair);
+                                return Err(error).context("could not start the shell");
+                            }
+                        }
+                    }
+                }
+            } else {
+                match pair.slave.spawn_command(cmd) {
+                    Ok(child) => child,
+                    Err(error) => {
+                        crate::platform::close_failed_pty(pair);
+                        return Err(error).context("could not start the shell");
+                    }
+                }
+            };
+
+        #[cfg(not(target_os = "macos"))]
         let child = match pair.slave.spawn_command(cmd) {
             Ok(child) => child,
             Err(error) => {
@@ -99,8 +128,9 @@ impl Pty {
     }
 
     /// A terminal an agent this process was before left running: its pty
-    /// (`master`) and its process (`pid`, still this process's child), as
-    /// `spawn` would have returned them (see `handover.rs`).
+    /// (`master`) and its process (`pid`, still this process's child or
+    /// detached in its own `launchd` coalition on macOS), as `spawn` would
+    /// have returned them (see `handover.rs`).
     #[cfg(unix)]
     pub fn adopt(master: std::os::fd::OwnedFd, pid: u32) -> Result<(Self, PtyIo)> {
         let master = adopted::Master(master);
@@ -274,8 +304,21 @@ mod adopted {
             let mut status = 0;
             match unsafe { libc::waitpid(self.0 as libc::pid_t, &mut status, options) } {
                 0 => Ok(None),
-                -1 if Error::last_os_error().kind() == std::io::ErrorKind::Interrupted => Ok(None),
-                -1 => Err(Error::last_os_error()),
+                -1 => {
+                    let err = Error::last_os_error();
+                    if err.kind() == std::io::ErrorKind::Interrupted {
+                        return Ok(None);
+                    }
+                    #[cfg(target_os = "macos")]
+                    if err.raw_os_error() == Some(libc::ECHILD) {
+                        if options & libc::WNOHANG != 0 {
+                            return Ok(crate::launchd::pid_exited(self.0)
+                                .then(|| ExitStatus::with_exit_code(0)));
+                        }
+                        return crate::launchd::wait_pid(self.0).map(Some);
+                    }
+                    Err(err)
+                }
                 _ if libc::WIFEXITED(status) => Ok(Some(ExitStatus::with_exit_code(libc::WEXITSTATUS(status) as u32))),
                 _ => Ok(Some(ExitStatus::with_signal("killed"))),
             }

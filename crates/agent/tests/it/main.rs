@@ -4,6 +4,7 @@
 
 mod common;
 
+mod coalition;
 mod commands;
 mod files;
 mod ide;

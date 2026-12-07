@@ -16,6 +16,8 @@ mod fs;
 mod ide;
 mod git;
 mod handover;
+#[cfg(target_os = "macos")]
+mod launchd;
 mod lsp;
 mod platform;
 mod ports;
@@ -39,6 +41,8 @@ fn main() -> Result<()> {
             Ok(())
         }
         Some("daemon") => daemon(),
+        #[cfg(target_os = "macos")]
+        Some("pty-exec") if args.len() == 2 => launchd::run_pty_exec(std::path::Path::new(&args[1])),
         None if !cli::invoked_as_den() => daemon(),
         Some("bridge") => bridge(),
         Some("worktree" | "wt" | "task") => cli::task(&args[1..]),
@@ -70,6 +74,11 @@ fn main() -> Result<()> {
 
 fn daemon() -> Result<()> {
     let handover = handover::take();
+    #[cfg(target_os = "macos")]
+    {
+        launchd::detach_from_launchd();
+        launchd::enable_pty_isolation();
+    }
     platform::detach_session();
     if let Err(err) = cli::install() {
         eprintln!("could not install the `den` command for terminals: {err:#}");

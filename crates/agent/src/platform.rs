@@ -388,15 +388,7 @@ pub fn launch_app(args: &[&std::ffi::OsStr]) -> Result<()> {
 
 pub fn spawn_daemon(log: &Path) -> Result<()> {
     let exe = std::env::current_exe()?;
-    let log = std::fs::OpenOptions::new().create(true).append(true).open(log)?;
-    let mut command = std::process::Command::new(exe);
-    configure_background(&mut command);
-    command.arg("daemon")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(log)
-        .spawn()?;
-    Ok(())
+    client::spawn_daemon(&exe, log)
 }
 
 /// Avoid flashing console windows when a GUI-launched agent runs a helper.
