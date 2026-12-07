@@ -3,7 +3,7 @@
 //! `(` and `,`, and again on each change or move along the line while shown;
 //! it closes outside the call, on another line and with Escape.
 
-use gpui_kit::component::{ActiveTheme as _, ThemeStyled as _, input::{EditorState, Position, Rope, RopeExt as _}};
+use gpui_kit::component::{ActiveTheme as _, input::{EditorState, Position, Rope, RopeExt as _}};
 use gpui_kit::{prelude::FluentBuilder as _, *};
 use proto::LspSignature;
 
@@ -44,9 +44,19 @@ pub fn render(hint: &SignatureHint, cx: &App) -> Option<AnyElement> {
             vec![(byte(start.min(end))..byte(start.max(end)), style)]
         })
         .unwrap_or_default();
+    let (bg, border) = if theme.mode.is_dark() {
+        (rgb(0x252526), rgb(0x454545))
+    } else {
+        (rgb(0xf3f3f3), rgb(0xc8c8c8))
+    };
     let popover = div()
         .occlude()
-        .popover_style(cx)
+        .bg(bg)
+        .text_color(theme.popover_foreground)
+        .border_1()
+        .border_color(border)
+        .rounded(px(5.))
+        .shadow_md()
         .max_w(px(640.))
         .px_2()
         .py_1()
