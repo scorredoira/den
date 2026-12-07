@@ -54,7 +54,9 @@ Definition does.
 
 And one fix marked `(den)` in `src/input/editor/lsp/completions.rs`: the
 completion menu closes on text that isn't a trigger, clears a stale menu on
-non-word triggers, and adds `resolve_completion` on `CompletionProvider`.
+non-word triggers, polls `provider.completions` once synchronously so cached
+filtering updates in the same frame, and adds `resolve_completion` on
+`CompletionProvider`.
 
 Also `(den)`, for a find like VS Code's: `SearchOptions` in
 `src/input/editor/search.rs` (whole words, regular expressions with `$1` in
@@ -70,7 +72,11 @@ out). Changes, all marked `(den)` in `src/input/popovers/completion_menu.rs`:
 the completion menu drawn like VS Code's, with an icon per kind, the letters
 that match what's typed highlighted (the word before the cursor, read from the
 editor the menu now holds weakly), the detail at the right of the selected
-item only, and that item resolved for its detail and documentation.
+item only, and that item resolved for its detail and documentation (preserving
+already-resolved details/docs across filtering keystrokes and resetting scroll
+to top without re-measuring). In `src/list/list.rs`, `List::render` skips
+writing unchanged `ListOptions` into `ListState` so rendering inside deferred
+prepaint does not dirty the next frame.
 
 And one fix marked `(den)` in `src/highlighter/input_adapter.rs`: the fold
 ranges were collected by recursing over the syntax tree, which overflowed a

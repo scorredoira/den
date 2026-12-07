@@ -412,8 +412,41 @@ impl InputBaseState<EditorMode> {
             .query
             .clone_from(&query);
 
-        let provider_responses =
+        let mut provider_responses =
             provider.completions(&self.text, new_offset, completion_context, window, cx);
+
+        // (den) Poll once synchronously so cached local filtering updates the
+        // menu in the same frame as the keystroke instead of flashing the
+        // previous frame's list for one frame.
+        let mut poll_cx = std::task::Context::from_waker(std::task::Waker::noop());
+        if let std::task::Poll::Ready(result) =
+            std::future::Future::poll(std::pin::Pin::new(&mut provider_responses), &mut poll_cx)
+        {
+            if !self.focus_handle.is_focused(window)
+                || self.ime_marked_range.is_some()
+                || self.disabled
+                || self.readonly
+            {
+                return;
+            }
+            let mut completions: Vec<CompletionItem> = vec![];
+            if let Ok(provider_responses) = result {
+                match provider_responses {
+                    CompletionResponse::Array(items) => completions.extend(items),
+                    CompletionResponse::List(list) => completions.extend(list.items),
+                }
+            }
+            let was_open = self.extras.context_menu_content.completion.open;
+            let is_open = !completions.is_empty();
+            self.extras.context_menu_content.completion.open = is_open;
+            self.extras.context_menu_content.completion.items = completions;
+            if was_open || is_open {
+                self.extras.context_menu_content.completion.bump();
+                cx.notify();
+            }
+            return;
+        }
+
         self.extras.context_menu_task = cx.spawn_in(window, async move |editor, cx| {
             let mut completions: Vec<CompletionItem> = vec![];
             if let Some(provider_responses) = provider_responses.await.ok() {

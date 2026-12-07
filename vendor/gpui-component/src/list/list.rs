@@ -52,6 +52,7 @@ pub enum ListEvent {
     Cancel,
 }
 
+#[derive(PartialEq)]
 struct ListOptions {
     scroll_bounce: Option<bool>,
     size: Size,
@@ -916,9 +917,14 @@ where
         self.style.padding = EdgesRefinement::default();
         self.style.max_size.height = None;
 
-        self.state.update(cx, |state, _| {
-            state.options = self.options;
-        });
+        // (den) Skip writing unchanged options into ListState; List::render can
+        // run inside deferred prepaint (e.g. CompletionMenu) where an
+        // unconditional update dirties the entity for the next frame.
+        if self.state.read(cx).options != self.options {
+            self.state.update(cx, |state, _| {
+                state.options = self.options;
+            });
+        }
 
         div()
             .id("list")

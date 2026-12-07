@@ -1345,7 +1345,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
                  state.close_search(cx);
 diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /Users/santi/.gemini/antigravity-cli/brain/6c0301ce-a4d0-4337-92af-a845b0bf5ea0/scratch/gpui-check/gpui-component-0.12.0/src/input/popovers/completion_menu.rs vendor/gpui-component/src/input/popovers/completion_menu.rs
 --- a/src/input/popovers/completion_menu.rs	2006-07-24 03:21:28
-+++ b/src/input/popovers/completion_menu.rs	2026-12-07 10:33:19
++++ b/src/input/popovers/completion_menu.rs	2026-12-07 11:09:36
 @@ -1,17 +1,23 @@
  use std::{ops::Range, rc::Rc};
  
@@ -1386,7 +1386,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
  fn retained_highlight_ranges(
      label: &str,
      ranges: impl IntoIterator<Item = Range<usize>>,
-@@ -49,30 +56,79 @@
+@@ -49,30 +56,108 @@
  }
  
  use crate::{
@@ -1424,7 +1424,37 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
  }
  
  impl ContextMenuDelegate {
-     fn set_items(&mut self, items: Vec<CompletionItem>) {
+-    fn set_items(&mut self, items: Vec<CompletionItem>) {
++    fn set_items(&mut self, mut items: Vec<CompletionItem>) {
++        // (den) Preserve resolved detail/documentation across filtering keystrokes
++        // so the selected row's detail and doc popover don't blink out and back in.
++        if !self.items.is_empty() {
++            let prev: std::collections::HashMap<_, _> = self
++                .items
++                .iter()
++                .filter(|item| item.detail.is_some() || item.documentation.is_some())
++                .map(|item| {
++                    (
++                        item.label.as_str(),
++                        (item.kind, &item.detail, &item.documentation),
++                    )
++                })
++                .collect();
++            if !prev.is_empty() {
++                for item in &mut items {
++                    if item.detail.is_none() && item.documentation.is_none() {
++                        if let Some((prev_kind, detail, documentation)) =
++                            prev.get(item.label.as_str())
++                        {
++                            if *prev_kind == item.kind {
++                                item.detail = (*detail).clone();
++                                item.documentation = (*documentation).clone();
++                            }
++                        }
++                    }
++                }
++            }
++        }
          self.items = items.into_iter().map(Rc::new).collect();
          self.selected_ix = 0;
 +        self.resolved.clear();
@@ -1471,7 +1501,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
      fn selected_item(&self) -> Option<&Rc<CompletionItem>> {
          self.items.get(self.selected_ix)
      }
-@@ -85,6 +141,7 @@
+@@ -85,6 +170,7 @@
      children: Vec<AnyElement>,
      selected: bool,
      query: SharedString,
@@ -1479,7 +1509,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
      highlight: Rc<CompletionHighlighter>,
  }
  
-@@ -93,7 +150,8 @@
+@@ -93,7 +179,8 @@
          ix: usize,
          item: Rc<CompletionItem>,
          query: SharedString,
@@ -1489,7 +1519,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
      ) -> Self {
          Self {
              ix,
-@@ -124,53 +182,159 @@
+@@ -124,53 +211,159 @@
  impl RenderOnce for CompletionMenuItem {
      fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
          let item = self.item;
@@ -1687,21 +1717,29 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
  impl EventEmitter<DismissEvent> for ContextMenuDelegate {}
  
  impl ListDelegate for ContextMenuDelegate {
-@@ -202,6 +366,13 @@
+@@ -202,6 +395,21 @@
          cx: &mut Context<ListState<Self>>,
      ) {
          self.selected_ix = ix.map(|i| i.row).unwrap_or(0);
 +        // (den) Resolved once the current update is over: the selection
 +        // changes while the editor (arrow keys) or the menu (`show`) is
-+        // leased, and resolving reads the editor.
-+        let list = cx.entity().downgrade();
-+        cx.defer(move |cx| {
-+            let _ = list.update(cx, |list, cx| list.delegate_mut().resolve_selected(cx));
++        // leased, and resolving reads the editor. Skip scheduling when the
++        // selected item already has detail/documentation or was requested.
++        let needs_resolve = self.items.get(self.selected_ix).is_some_and(|item| {
++            item.detail.is_none()
++                && item.documentation.is_none()
++                && !self.resolved.contains(&self.selected_ix)
 +        });
++        if needs_resolve {
++            let list = cx.entity().downgrade();
++            cx.defer(move |cx| {
++                let _ = list.update(cx, |list, cx| list.delegate_mut().resolve_selected(cx));
++            });
++        }
          cx.notify();
      }
  
-@@ -210,7 +381,7 @@
+@@ -210,7 +418,7 @@
              return;
          };
  
@@ -1710,7 +1748,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
              this.select_item(&item, window, cx);
          });
      }
-@@ -239,13 +410,15 @@
+@@ -239,13 +447,15 @@
          cx: &mut App,
      ) -> Entity<Self> {
          cx.new(|cx| {
@@ -1728,10 +1766,12 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
              };
  
              let list = cx.new(|cx| ListState::new(menu, window, cx));
-@@ -375,6 +548,22 @@
+@@ -375,20 +585,34 @@
          let items = items.into();
          self.offset = offset;
          self.open = true;
+-        self.list.update(cx, |this, cx| {
+-            let longest_ix = items
 +        // (den) What's highlighted is the word typed before the cursor.
 +        if let Some(editor) = self.editor.upgrade() {
 +            let text = editor.read(cx).text();
@@ -1742,16 +1782,36 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
 +                .take(position.character as usize)
 +                .collect();
 +            let word = before
-+                .iter()
+                 .iter()
+-                .enumerate()
+-                .max_by_key(|(_, item)| {
+-                    item.label.len() + item.detail.as_ref().map(|d| d.len()).unwrap_or(0)
+-                })
+-                .map(|(ix, _)| ix)
+-                .unwrap_or(0);
+-
 +                .rev()
 +                .take_while(|ch| ch.is_alphanumeric() || **ch == '_' || **ch == '$')
 +                .count();
 +            self.query = before[before.len() - word..].iter().collect::<String>().into();
 +        }
-         self.list.update(cx, |this, cx| {
-             let longest_ix = items
-                 .iter()
-@@ -397,7 +586,8 @@
++        self.list.update(cx, |this, cx| {
+             this.delegate_mut().query = self.query.clone();
+             this.delegate_mut().set_items(items);
+             this.set_selected_index(Some(IndexPath::new(0)), window, cx);
+-            this.set_item_to_measure_index(IndexPath::new(longest_ix), window, cx);
++            // (den) Reset scroll to top when items update so shrinking a
++            // scrolled list never flashes blank rows.
++            let scroll_handle = this.scroll_handle().base_handle();
++            let mut scroll_offset = scroll_handle.offset();
++            if scroll_offset.y != px(0.) {
++                scroll_offset.y = px(0.);
++                scroll_handle.set_offset(scroll_offset);
++            }
+         });
+ 
+         cx.notify();
+@@ -397,7 +621,8 @@
      /// Replace the label highlighter and repaint an open menu.
      pub(crate) fn set_highlight(
          &mut self,
@@ -1761,7 +1821,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
          cx: &mut Context<Self>,
      ) {
          self.list.update(cx, |list, cx| {
-@@ -408,15 +598,218 @@
+@@ -408,15 +633,218 @@
              cx.notify();
          });
      }
@@ -1884,7 +1944,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
 +            .w(menu_width)
 +            .h(box_h)
 +            .overflow_hidden()
-+            .child(List::new(&self.list).size_full().max_h(list_h))
++            .child(List::new(&self.list).size_full().scroll_bounce(false))
 +            .into_any_element();
 +        let menu_origin = Point::new(abs_x, abs_y);
 +        let menu_size = menu_el.layout_as_root(AvailableSpace::min_size(), window, cx);
@@ -1981,7 +2041,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
              self.open = false;
              return Empty.into_any_element();
          }
-@@ -424,75 +817,23 @@
+@@ -424,75 +852,23 @@
          let Some(editor) = self.editor.upgrade() else {
              return Empty.into_any_element();
          };
@@ -2901,6 +2961,35 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
          matcher.update_cursor_by_offset(0);
          assert_eq!(matcher.current_match_index(), 0);
  
+diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /Users/santi/.gemini/antigravity-cli/brain/6c0301ce-a4d0-4337-92af-a845b0bf5ea0/scratch/gpui-check/gpui-component-0.12.0/src/list/list.rs vendor/gpui-component/src/list/list.rs
+--- a/src/list/list.rs	2006-07-24 03:21:28
++++ b/src/list/list.rs	2026-12-07 11:08:18
+@@ -52,6 +52,7 @@
+     Cancel,
+ }
+ 
++#[derive(PartialEq)]
+ struct ListOptions {
+     scroll_bounce: Option<bool>,
+     size: Size,
+@@ -916,9 +917,14 @@
+         self.style.padding = EdgesRefinement::default();
+         self.style.max_size.height = None;
+ 
+-        self.state.update(cx, |state, _| {
+-            state.options = self.options;
+-        });
++        // (den) Skip writing unchanged options into ListState; List::render can
++        // run inside deferred prepaint (e.g. CompletionMenu) where an
++        // unconditional update dirties the entity for the next frame.
++        if self.state.read(cx).options != self.options {
++            self.state.update(cx, |state, _| {
++                state.options = self.options;
++            });
++        }
+ 
+         div()
+             .id("list")
 diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /Users/santi/.gemini/antigravity-cli/brain/6c0301ce-a4d0-4337-92af-a845b0bf5ea0/scratch/gpui-check/gpui-component-0.12.0/src/menu/context_menu.rs vendor/gpui-component/src/menu/context_menu.rs
 --- a/src/menu/context_menu.rs	2006-07-24 03:21:28
 +++ b/src/menu/context_menu.rs	2026-12-07 10:26:19

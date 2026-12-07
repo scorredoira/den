@@ -980,7 +980,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
  }
 diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /Users/santi/.gemini/antigravity-cli/brain/6c0301ce-a4d0-4337-92af-a845b0bf5ea0/scratch/gpui-check/gpui-base-0.12.0/src/input/editor/lsp/completions.rs vendor/gpui-base/src/input/editor/lsp/completions.rs
 --- a/src/input/editor/lsp/completions.rs	2006-07-24 03:21:28
-+++ b/src/input/editor/lsp/completions.rs	2026-12-07 10:22:04
++++ b/src/input/editor/lsp/completions.rs	2026-12-07 11:05:28
 @@ -202,6 +202,12 @@
          Task::ready(Ok(false))
      }
@@ -1052,6 +1052,49 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
              return;
          }
  
+@@ -386,8 +412,41 @@
+             .query
+             .clone_from(&query);
+ 
+-        let provider_responses =
++        let mut provider_responses =
+             provider.completions(&self.text, new_offset, completion_context, window, cx);
++
++        // (den) Poll once synchronously so cached local filtering updates the
++        // menu in the same frame as the keystroke instead of flashing the
++        // previous frame's list for one frame.
++        let mut poll_cx = std::task::Context::from_waker(std::task::Waker::noop());
++        if let std::task::Poll::Ready(result) =
++            std::future::Future::poll(std::pin::Pin::new(&mut provider_responses), &mut poll_cx)
++        {
++            if !self.focus_handle.is_focused(window)
++                || self.ime_marked_range.is_some()
++                || self.disabled
++                || self.readonly
++            {
++                return;
++            }
++            let mut completions: Vec<CompletionItem> = vec![];
++            if let Ok(provider_responses) = result {
++                match provider_responses {
++                    CompletionResponse::Array(items) => completions.extend(items),
++                    CompletionResponse::List(list) => completions.extend(list.items),
++                }
++            }
++            let was_open = self.extras.context_menu_content.completion.open;
++            let is_open = !completions.is_empty();
++            self.extras.context_menu_content.completion.open = is_open;
++            self.extras.context_menu_content.completion.items = completions;
++            if was_open || is_open {
++                self.extras.context_menu_content.completion.bump();
++                cx.notify();
++            }
++            return;
++        }
++
+         self.extras.context_menu_task = cx.spawn_in(window, async move |editor, cx| {
+             let mut completions: Vec<CompletionItem> = vec![];
+             if let Some(provider_responses) = provider_responses.await.ok() {
 diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /Users/santi/.gemini/antigravity-cli/brain/6c0301ce-a4d0-4337-92af-a845b0bf5ea0/scratch/gpui-check/gpui-base-0.12.0/src/input/editor/lsp/definitions.rs vendor/gpui-base/src/input/editor/lsp/definitions.rs
 --- a/src/input/editor/lsp/definitions.rs	2006-07-24 03:21:28
 +++ b/src/input/editor/lsp/definitions.rs	2026-12-07 10:21:21

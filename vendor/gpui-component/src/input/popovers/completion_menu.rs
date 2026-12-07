@@ -85,7 +85,36 @@ struct ContextMenuDelegate {
 }
 
 impl ContextMenuDelegate {
-    fn set_items(&mut self, items: Vec<CompletionItem>) {
+    fn set_items(&mut self, mut items: Vec<CompletionItem>) {
+        // (den) Preserve resolved detail/documentation across filtering keystrokes
+        // so the selected row's detail and doc popover don't blink out and back in.
+        if !self.items.is_empty() {
+            let prev: std::collections::HashMap<_, _> = self
+                .items
+                .iter()
+                .filter(|item| item.detail.is_some() || item.documentation.is_some())
+                .map(|item| {
+                    (
+                        item.label.as_str(),
+                        (item.kind, &item.detail, &item.documentation),
+                    )
+                })
+                .collect();
+            if !prev.is_empty() {
+                for item in &mut items {
+                    if item.detail.is_none() && item.documentation.is_none() {
+                        if let Some((prev_kind, detail, documentation)) =
+                            prev.get(item.label.as_str())
+                        {
+                            if *prev_kind == item.kind {
+                                item.detail = (*detail).clone();
+                                item.documentation = (*documentation).clone();
+                            }
+                        }
+                    }
+                }
+            }
+        }
         self.items = items.into_iter().map(Rc::new).collect();
         self.selected_ix = 0;
         self.resolved.clear();
@@ -368,11 +397,19 @@ impl ListDelegate for ContextMenuDelegate {
         self.selected_ix = ix.map(|i| i.row).unwrap_or(0);
         // (den) Resolved once the current update is over: the selection
         // changes while the editor (arrow keys) or the menu (`show`) is
-        // leased, and resolving reads the editor.
-        let list = cx.entity().downgrade();
-        cx.defer(move |cx| {
-            let _ = list.update(cx, |list, cx| list.delegate_mut().resolve_selected(cx));
+        // leased, and resolving reads the editor. Skip scheduling when the
+        // selected item already has detail/documentation or was requested.
+        let needs_resolve = self.items.get(self.selected_ix).is_some_and(|item| {
+            item.detail.is_none()
+                && item.documentation.is_none()
+                && !self.resolved.contains(&self.selected_ix)
         });
+        if needs_resolve {
+            let list = cx.entity().downgrade();
+            cx.defer(move |cx| {
+                let _ = list.update(cx, |list, cx| list.delegate_mut().resolve_selected(cx));
+            });
+        }
         cx.notify();
     }
 
@@ -565,19 +602,17 @@ impl CompletionMenu {
             self.query = before[before.len() - word..].iter().collect::<String>().into();
         }
         self.list.update(cx, |this, cx| {
-            let longest_ix = items
-                .iter()
-                .enumerate()
-                .max_by_key(|(_, item)| {
-                    item.label.len() + item.detail.as_ref().map(|d| d.len()).unwrap_or(0)
-                })
-                .map(|(ix, _)| ix)
-                .unwrap_or(0);
-
             this.delegate_mut().query = self.query.clone();
             this.delegate_mut().set_items(items);
             this.set_selected_index(Some(IndexPath::new(0)), window, cx);
-            this.set_item_to_measure_index(IndexPath::new(longest_ix), window, cx);
+            // (den) Reset scroll to top when items update so shrinking a
+            // scrolled list never flashes blank rows.
+            let scroll_handle = this.scroll_handle().base_handle();
+            let mut scroll_offset = scroll_handle.offset();
+            if scroll_offset.y != px(0.) {
+                scroll_offset.y = px(0.);
+                scroll_handle.set_offset(scroll_offset);
+            }
         });
 
         cx.notify();
@@ -717,7 +752,7 @@ impl Element for AnchoredCompletion {
             .w(menu_width)
             .h(box_h)
             .overflow_hidden()
-            .child(List::new(&self.list).size_full().max_h(list_h))
+            .child(List::new(&self.list).size_full().scroll_bounce(false))
             .into_any_element();
         let menu_origin = Point::new(abs_x, abs_y);
         let menu_size = menu_el.layout_as_root(AvailableSpace::min_size(), window, cx);
