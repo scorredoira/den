@@ -476,9 +476,10 @@ pub(crate) mod tests {
     fn split_sizes_survive_not_being_drawn(cx: &mut TestAppContext) {
         init(cx);
         let (area, cx) = cx.add_window_view(area);
-        area.update(cx, |area, _| {
+        area.update(cx, |area, cx| {
             area.tabs.remove(1);
             area.tabs[0].tree = Tree::Split { axis: Axis::Row, children: vec![Tree::Leaf(1), Tree::Leaf(2)] };
+            cx.notify();
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let state = area.read_with(cx, |area, _| area.split_sizes.borrow().values().next().unwrap().clone());
@@ -503,10 +504,11 @@ pub(crate) mod tests {
     fn a_split_starts_with_its_saved_shares(cx: &mut TestAppContext) {
         init(cx);
         let (area, cx) = cx.add_window_view(area);
-        area.update(cx, |area, _| {
+        area.update(cx, |area, cx| {
             area.tabs.remove(1);
             area.tabs[0].tree = Tree::Split { axis: Axis::Row, children: vec![Tree::Leaf(1), Tree::Leaf(2)] };
             area.split_shares.insert(vec![1, 2], vec![0.25, 0.75]);
+            cx.notify();
         });
         cx.update(|window, cx| {
             window.draw(cx).clear(cx);

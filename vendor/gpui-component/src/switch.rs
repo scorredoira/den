@@ -1,14 +1,16 @@
 use crate::{
-    ActiveTheme, Disableable, FocusableExt, Side, Sizable, Size, StyledExt, ThemeStyled as _,
-    text::Text, tooltip::ComponentTooltip,
+    ActiveTheme, Disableable, FocusableExt, Side, Sizable, Size, StyleSized as _, StyledExt,
+    ThemeStyled as _, text::Text, tooltip::ComponentTooltip,
 };
 use gpui::{
     App, Background, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement as _,
     RenderOnce, SharedString, StyleRefinement, Styled, Window, div, prelude::FluentBuilder as _,
     px,
 };
-use gpui_base::{Switch as BaseSwitch, SwitchThumb, SwitchTrack, spring};
-use std::rc::Rc;
+use gpui_base::{
+    LayoutDirection, LogicalStyledExt as _, Switch as BaseSwitch, SwitchThumb, SwitchTrack, spring,
+};
+use std::{rc::Rc, time::Duration};
 
 /// A Switch element that can be toggled on or off.
 #[derive(IntoElement)]
@@ -35,7 +37,7 @@ impl Switch {
     pub fn new(id: impl Into<ElementId>) -> Self {
         let id: ElementId = id.into();
         Self {
-            id: id.clone(),
+            id,
             style: StyleRefinement::default(),
             checked: false,
             disabled: false,
@@ -64,12 +66,23 @@ impl Switch {
         self
     }
 
+    /// Set which side of the switch track the label appears on.
+    ///
+    /// Defaults to [`Side::Right`]. In right-to-left layouts, placement mirrors
+    /// logically so [`Side::Right`] remains after the track and [`Side::Left`]
+    /// remains before it.
+    pub fn label_side(mut self, side: Side) -> Self {
+        self.label_side = side;
+        self
+    }
+
     /// Set the name a screen reader announces, when the visible label is not
     /// it.
     ///
     /// A switch's name comes from its [`label`](Self::label) by default.
     /// Setting this replaces the announced name without changing what is
-    /// displayed.
+    /// displayed. A switch without a label has no accessible name, so set this
+    /// whenever the switch is drawn without visible text.
     pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
         self.accessibility_label = Some(label.into());
         self
@@ -107,6 +120,14 @@ impl Switch {
     /// Set tooltip text for the switch.
     pub fn tooltip(mut self, tooltip: impl Into<SharedString>) -> Self {
         self.tooltip.text = Some((tooltip.into(), None));
+        self
+    }
+
+    /// Overrides how long the pointer must rest before the tooltip shows.
+    ///
+    /// Defaults to [`gpui_base::TooltipDefaults::show_delay`].
+    pub fn tooltip_show_delay(mut self, delay: Duration) -> Self {
+        self.tooltip.show_delay = Some(delay);
         self
     }
 
@@ -184,10 +205,12 @@ impl RenderOnce for Switch {
 
         let (bg_width, bg_height) = match self.size {
             Size::XSmall | Size::Small => (px(28.), px(16.)),
+            Size::Large => (px(44.), px(24.)),
             _ => (px(36.), px(20.)),
         };
         let bar_width = match self.size {
             Size::XSmall | Size::Small => px(12.),
+            Size::Large => px(20.),
             _ => px(16.),
         };
         let inset = px(2.);
@@ -214,6 +237,7 @@ impl RenderOnce for Switch {
             cx,
         );
 
+        let rtl = LayoutDirection::global(cx).is_rtl();
         div().refine_style(&self.style).child(
             BaseSwitch::new(self.id.clone())
                 .checked(checked)
@@ -235,7 +259,11 @@ impl RenderOnce for Switch {
                 .h_flex()
                 .gap_2()
                 .items_start()
-                .when(self.label_side.is_left(), |this| this.flex_row_reverse())
+                // `label_side` is logical: Right means after the track, which
+                // is its left in a right-to-left layout.
+                .when(self.label_side.is_left() != rtl, |this| {
+                    this.flex_row_reverse()
+                })
                 .child(
                     // Switch Bar
                     SwitchTrack::new((self.id.clone(), "track"))
@@ -248,7 +276,8 @@ impl RenderOnce for Switch {
                         .h(bg_height)
                         .flex_shrink_0()
                         .rounded(radius)
-                        .flex()
+                        // The thumb rests on the start edge and travels to the end.
+                        .flex_row_dir(cx)
                         .items_center()
                         // The thumb inset is a 1px border plus 1px padding,
                         // not a 2px border: the focus ring tints the border
@@ -276,7 +305,7 @@ impl RenderOnce for Switch {
                             SwitchThumb::new(checked)
                                 .rounded(radius)
                                 .size(bar_width)
-                                .left(thumb_x)
+                                .inset_s(thumb_x, cx)
                                 .bg(toggle_bg),
                         ),
                 )
@@ -290,8 +319,8 @@ impl RenderOnce for Switch {
                             .line_height(bg_height)
                             .child(label)
                             .map(|this| match self.size {
-                                Size::XSmall | Size::Small => this.text_sm(),
-                                _ => this.text_base(),
+                                Size::Size(_) => this.input_text_size(Size::Medium),
+                                size => this.input_text_size(size),
                             }),
                     )
                 }),
@@ -381,7 +410,8 @@ mod tests {
     }
 
     fn activate_key(cx: &mut VisualTestContext, key: &str) {
-        let keystroke = Keystroke::parse(key).unwrap();
+        let keystroke =
+            cx.update(|_, cx| Keystroke::parse_with_os(key, cx.platform_info().os).unwrap());
         cx.simulate_event(KeyDownEvent {
             keystroke: keystroke.clone(),
             is_held: false,
@@ -528,7 +558,11 @@ mod tests {
         }
 
         cx.update(crate::init);
-        for (size, width, height) in [(Size::Small, 28., 16.), (Size::Medium, 36., 20.)] {
+        for (size, width, height) in [
+            (Size::Small, 28., 16.),
+            (Size::Medium, 36., 20.),
+            (Size::Large, 44., 24.),
+        ] {
             for checked in [false, true] {
                 for disabled in [false, true] {
                     let (_, cx) = cx.add_window_view(move |_, _| NarrowSwitch {
@@ -578,5 +612,48 @@ mod tests {
             .debug_bounds("switch-label")
             .expect("the Switch label must participate in prepaint");
         assert_eq!(bar.origin.y, label.origin.y);
+    }
+
+    #[gpui::test]
+    fn label_side_places_label_before_or_after_track(cx: &mut TestAppContext) {
+        struct LabelSideHarness {
+            side: Side,
+        }
+
+        impl Render for LabelSideHarness {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().w(px(240.)).child(
+                    Switch::new("switch")
+                        .label("Airplane mode")
+                        .label_side(self.side),
+                )
+            }
+        }
+
+        assert_eq!(Switch::new("default").label_side, Side::Right);
+        assert_eq!(
+            Switch::new("left").label_side(Side::Left).label_side,
+            Side::Left
+        );
+
+        cx.update(crate::init);
+
+        let (_, cx_right) = cx.add_window_view(|_, _| LabelSideHarness { side: Side::Right });
+        cx_right.update(|window, cx| window.draw(cx).clear(cx));
+        let bar_right = cx_right.debug_bounds("switch-bar").unwrap();
+        let label_right = cx_right.debug_bounds("switch-label").unwrap();
+        assert!(
+            label_right.left() >= bar_right.right(),
+            "Side::Right must place the label to the right of the track in LTR"
+        );
+
+        let (_, cx_left) = cx.add_window_view(|_, _| LabelSideHarness { side: Side::Left });
+        cx_left.update(|window, cx| window.draw(cx).clear(cx));
+        let bar_left = cx_left.debug_bounds("switch-bar").unwrap();
+        let label_left = cx_left.debug_bounds("switch-label").unwrap();
+        assert!(
+            label_left.right() <= bar_left.left(),
+            "Side::Left must place the label to the left of the track in LTR"
+        );
     }
 }

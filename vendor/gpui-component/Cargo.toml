@@ -12,7 +12,7 @@
 [package]
 edition = "2024"
 name = "gpui-component"
-version = "0.7.0"
+version = "0.12.0"
 build = "build.rs"
 publish = true
 autolib = false
@@ -40,14 +40,48 @@ ignored = ["gpui_macros"]
 
 [features]
 decimal = ["gpui-base/decimal"]
+default = ["gpui-pre"]
+gpui-fast = [
+    "dep:gpui-fast",
+    "gpui-base/gpui-fast",
+    "gpui-kit-assets/gpui-fast",
+]
+gpui-pre = [
+    "dep:gpui",
+    "gpui-base/gpui-pre",
+    "gpui-kit-assets/gpui-pre",
+]
 inspector = [
     "gpui_macros/inspector",
-    "gpui/inspector",
+    "gpui?/inspector",
     "gpui-base/inspector",
+    "gpui-fast?/inspector",
+]
+speech = [
+    "dep:cpal",
+    "dep:block2",
+    "dep:objc2-speech",
+    "dep:objc2-avf-audio",
+    "dep:objc2-av-foundation",
+    "objc2-foundation/NSArray",
+    "objc2-foundation/NSBundle",
+    "objc2-foundation/NSDictionary",
+    "objc2-foundation/NSError",
+    "objc2-foundation/NSLocale",
+    "windows/Foundation_Collections",
+    "windows/Globalization",
+    "windows/Media_SpeechRecognition",
+    "dep:windows-collections",
+    "dep:windows-future",
+]
+syntect = [
+    "dep:syntect",
+    "dep:two-face",
 ]
 test-support = [
-    "gpui/test-support",
+    "gpui?/test-support",
     "gpui-base/test-support",
+    "gpui-fast?/test-support",
 ]
 tree-sitter = [
     "dep:tree-sitter",
@@ -232,7 +266,6 @@ tree-sitter-zig = [
     "dep:tree-sitter-zig",
 ]
 
-# (den) The [[test]] entries are dropped with tests/.
 [lib]
 name = "gpui_component"
 path = "src/lib.rs"
@@ -241,27 +274,33 @@ doctest = false
 [dependencies.anyhow]
 version = "1"
 
-[dependencies.chrono]
-version = "0.4.38"
-
 [dependencies.enum-iterator]
 version = "2.1.0"
 
 [dependencies.gpui]
-version = "=0.3.7"
+version = "=0.3.15"
+optional = true
 package = "gpui-pre"
 
 [dependencies.gpui-base]
-version = "0.7.0"
+version = "0.12.0"
+default-features = false
 
 [dependencies.gpui-component-macros]
-version = "0.7.0"
+version = "0.12.0"
+
+[dependencies.gpui-fast]
+version = "0.1.20"
+features = ["windows-manifest-provided-by-host"]
+optional = true
+package = "gpui-fast"
 
 [dependencies.gpui-kit-assets]
-version = "0.7.0"
+version = "0.12.0"
+default-features = false
 
 [dependencies.gpui_macros]
-version = "=0.3.7"
+version = "=0.3.15"
 package = "gpui-pre-macros"
 
 [dependencies.instant]
@@ -269,7 +308,10 @@ version = "0.1"
 features = ["wasm-bindgen"]
 
 [dependencies.itertools]
-version = "0.13.0"
+version = "0.14.0"
+
+[dependencies.jiff]
+version = "1.0"
 
 [dependencies.log]
 version = "0.4"
@@ -283,7 +325,7 @@ version = "1.0.0"
 features = ["serde"]
 
 [dependencies.notify]
-version = "7.0.0"
+version = "9.0.0"
 
 [dependencies.num-traits]
 version = "0.2"
@@ -321,26 +363,64 @@ version = "1"
 [dependencies.serde_repr]
 version = "0.1"
 
+[dependencies.similar]
+version = "2.7"
+features = ["unicode"]
+
 [dependencies.smallvec]
 version = "1"
 
 [dependencies.sum-tree]
-version = "=0.3.7"
+version = "=0.3.15"
 package = "gpui-pre-sum-tree"
+
+[dependencies.syntect]
+version = "5.3.0"
+features = [
+    "parsing",
+    "default-syntaxes",
+    "regex-fancy",
+]
+optional = true
+default-features = false
 
 [dependencies.tracing]
 version = "0.1.41"
+
+[dependencies.two-face]
+version = "0.4.5"
+features = ["syntect-fancy"]
+optional = true
+default-features = false
+
+[dependencies.unicode-segmentation]
+version = "1"
+
+[dependencies.unicode-width]
+version = "0.2"
 
 [dependencies.uuid]
 version = "1.10"
 
 [dev-dependencies.gpui]
-version = "=0.3.7"
+version = "=0.3.15"
 features = ["test-support"]
 package = "gpui-pre"
 
+[dev-dependencies.gpui-fast]
+version = "0.1.20"
+features = [
+    "windows-manifest-provided-by-host",
+    "test-support",
+]
+package = "gpui-fast"
+
 [dev-dependencies.indoc]
 version = "2"
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies.cpal]
+version = "0.15.3"
+optional = true
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies.smol]
 version = "2"
@@ -485,6 +565,10 @@ optional = true
 version = "1.1.2"
 optional = true
 
+[target.'cfg(target_os = "macos")'.dependencies.block2]
+version = "0.6"
+optional = true
+
 [target.'cfg(target_os = "macos")'.dependencies.core-text]
 version = "=21.0.0"
 
@@ -503,6 +587,27 @@ features = [
     "NSImage",
 ]
 
+[target.'cfg(target_os = "macos")'.dependencies.objc2-av-foundation]
+version = "0.3"
+features = [
+    "std",
+    "AVCaptureDevice",
+    "AVMediaFormat",
+]
+optional = true
+default-features = false
+
+[target.'cfg(target_os = "macos")'.dependencies.objc2-avf-audio]
+version = "0.3"
+features = [
+    "std",
+    "AVAudioBuffer",
+    "AVAudioFormat",
+    "AVAudioTypes",
+]
+optional = true
+default-features = false
+
 [target.'cfg(target_os = "macos")'.dependencies.objc2-foundation]
 version = "0.3"
 features = [
@@ -511,6 +616,22 @@ features = [
     "NSGeometry",
 ]
 
+[target.'cfg(target_os = "macos")'.dependencies.objc2-speech]
+version = "0.3"
+features = [
+    "std",
+    "block2",
+    "objc2-avf-audio",
+    "SFSpeechRecognitionMetadata",
+    "SFSpeechRecognitionRequest",
+    "SFSpeechRecognitionResult",
+    "SFSpeechRecognitionTask",
+    "SFSpeechRecognizer",
+    "SFTranscription",
+]
+optional = true
+default-features = false
+
 [target.'cfg(target_os = "macos")'.dependencies.raw-window-handle]
 version = "0.6.2"
 
@@ -518,10 +639,10 @@ version = "0.6.2"
 version = "0.6.2"
 
 [target.'cfg(target_os = "windows")'.dependencies.resvg]
-version = "0.45.1"
+version = "0.49.0"
 
 [target.'cfg(target_os = "windows")'.dependencies.windows]
-version = "0.58.0"
+version = "0.62"
 features = [
     "Wdk",
     "Wdk_System",
@@ -537,6 +658,14 @@ features = [
     "Win32_UI_WindowsAndMessaging",
 ]
 
+[target.'cfg(target_os = "windows")'.dependencies.windows-collections]
+version = "0.3"
+optional = true
+
+[target.'cfg(target_os = "windows")'.dependencies.windows-future]
+version = "0.3"
+optional = true
+
 [lints.clippy]
 almost_complete_range = "allow"
 arc_with_non_send_sync = "allow"
@@ -547,6 +676,7 @@ manual_is_multiple_of = "allow"
 map_entry = "allow"
 module_inception = "allow"
 non_canonical_partial_ord_impl = "allow"
+redundant_clone = "deny"
 reversed_empty_ranges = "allow"
 single_range_in_vec_init = "allow"
 todo = "deny"

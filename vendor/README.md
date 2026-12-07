@@ -5,7 +5,7 @@ Every change from the crates.io releases is marked `(den)` in the source
 file) and described below. `patches/` holds all of them as unified diffs
 against the releases, so an update can reapply them.
 
-## gpui-base 0.7.0
+## gpui-base 0.12.0
 
 A copy of the crates.io release (Apache-2.0, see `gpui-base/LICENSE-APACHE`),
 used through `[patch.crates-io]` in the root `Cargo.toml`. Its benches and
@@ -32,12 +32,6 @@ before the line numbers (`GUTTER_COLUMN_WIDTH` in `src/input/base/element.rs`),
 paints the line stopped at and an arrow, and `on_gutter_click` gets a mouse
 down on the gutter instead of the cursor moving.
 
-And a hover fix marked `(den)` in `on_mouse_move` (`src/input/base/state.rs`):
-it tested the pointer against `last_bounds`, which move up with the scroll, so
-in a scrolled editor every move was taken for leaving it and hover (and its
-language server popover) only worked at the top of a file. It tests the
-visible `input_bounds`; `test_hover_in_a_scrolled_editor` covers it.
-
 Markdown previews use `resolve_image_source` in `src/text/text_view.rs` and
 `src/text/node.rs` to load file images through the workspace's agent, while
 keeping the default handling of HTTP and embedded data URLs (the resolver
@@ -59,16 +53,8 @@ and a Cmd-click where nothing is underlined asks for the definitions, as Go to
 Definition does.
 
 And one fix marked `(den)` in `src/input/editor/lsp/completions.rs`: the
-completion menu forgot where it had opened only on hiding its own copy, so
-after the first completion typing before that point asked for nothing; and it
-stayed open, stale, on text that isn't a trigger. And `resolve_completion`
-on `CompletionProvider`, which the menu calls for the selected item.
-
-And one fix marked `(den)` in `src/resizable/panel.rs` and `mod.rs`: a
-hidden panel kept its last size (or the 100 px placeholder) in the sizes a
-drag redistributes, so dragging beside it went over the container and the
-dragged panel jumped back to its minimum on every move. Hidden, it now
-counts as 0.
+completion menu closes on text that isn't a trigger, clears a stale menu on
+non-word triggers, and adds `resolve_completion` on `CompletionProvider`.
 
 Also `(den)`, for a find like VS Code's: `SearchOptions` in
 `src/input/editor/search.rs` (whole words, regular expressions with `$1` in
@@ -77,16 +63,7 @@ instead of `aho-corasick`. `set_search_query` takes `SearchOptions` instead of
 a case flag (the tests in `state.rs` follow), and `src/input/mod.rs` exports
 it.
 
-And one fix marked `(den)` in `src/tooltip.rs`: a tooltip went only when its
-trigger said it was left or clicked, so one whose trigger went away under the
-mouse (a find bar closed with Escape) stayed on screen for good. While a
-tooltip is shown or waiting to show, `TooltipOverlay` hides it once the mouse
-moves off the trigger's bounds, and on any key in its window, as GPUI's own
-tooltips do; `tooltip_of_a_trigger_gone_*` covers it. The crate's tests run
-from a copy outside the workspace (with `[workspace]` added to its
-`Cargo.toml`), as it isn't a member.
-
-## gpui-component 0.7.0
+## gpui-component 0.12.0
 
 The crates.io release the same way (its `tests/` and `[[test]]` entries left
 out). Changes, all marked `(den)` in `src/input/popovers/completion_menu.rs`:
@@ -140,9 +117,6 @@ covers them.
 And `(den)` so a tooltip never shows over an open menu: an open context menu
 holds a `DeferredPopover` in `src/menu/context_menu.rs`, as an open popover
 does, and `Tooltip` in `src/tooltip.rs` renders nothing while one is held.
-A right click also opens only the innermost context menu, not those of the
-elements around it: a menu adds its listener before painting what's in it,
-whose listeners then run first and stop the press.
 
 And `(den)` for shortcuts in context menus: `NativeMenuItem::Item` has a `key`,
 which `NativeMenu::show` fills in (`resolve_keys` in `src/native_menu/mod.rs`)
@@ -151,10 +125,10 @@ macOS shows it as the item's key equivalent (`set_key_equivalent` in
 `macos.rs`), Windows after a tab in the label (`windows.rs`); `fallback.rs`
 ignores it.
 
-## gpui-pre-macos 0.3.7
+## gpui-fast-macos 0.1.20
 
 A copy of the crates.io release (Apache-2.0, see
-`gpui-pre-macos/LICENSE-APACHE`), used through `[patch.crates-io]`.
+`gpui-fast-macos/LICENSE-APACHE`), used through `[patch.crates-io]`.
 
 A fix marked `(den)` in `parse_keystroke` (`src/events.rs`): some keyboards
 send their function keys with U+0010 as the character (AppKit's
@@ -172,9 +146,6 @@ are matched by their native timestamp as well as their keys. A handled
 the keys could discard a later press of the same shortcut. The regression
 test covers Shift-F12, Ctrl-F12 and Cmd-J, including auto-repeat.
 
-Also `(den)` in its `Cargo.toml`: `deprecated` is allowed, as crates.io
-caps a dependency's lints and a path doesn't (its `cocoa` calls).
-
 ## Updating
 
 Copy the new release over each crate; drop `benches/`, `tests/` and their
@@ -184,7 +155,7 @@ reapply the changes from `patches/`, from the crate's folder:
 ```sh
 patch -p1 -d vendor/gpui-base < vendor/patches/gpui-base.patch
 patch -p1 -d vendor/gpui-component < vendor/patches/gpui-component.patch
-patch -p1 -d vendor/gpui-pre-macos < vendor/patches/gpui-pre-macos.patch
+patch -p1 -d vendor/gpui-fast-macos < vendor/patches/gpui-fast-macos.patch
 ```
 
 Hunks that no longer apply are redone by hand, with the descriptions above.
@@ -194,6 +165,6 @@ a gzipped tarball):
 
 ```sh
 diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok \
-  gpui-base-0.7.0 vendor/gpui-base | sed -e 's|^--- gpui-base-0.7.0/|--- a/|' -e 's|^+++ vendor/gpui-base/|+++ b/|' \
+  gpui-base-0.12.0 vendor/gpui-base | sed -e 's|^--- gpui-base-0.12.0/|--- a/|' -e 's|^+++ vendor/gpui-base/|+++ b/|' \
   > vendor/patches/gpui-base.patch
 ```

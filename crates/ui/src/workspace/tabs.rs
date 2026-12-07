@@ -86,6 +86,7 @@ impl Workspace {
         if !doc {
             self.file_tree.update(cx, |tree, cx| tree.reveal(&path, cx));
         }
+        self.warm_lsp(cx);
         cx.notify();
     }
 

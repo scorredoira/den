@@ -17,8 +17,8 @@ use gpui::{
 };
 
 use crate::{
-    ElementExt as _, Placement, ResizablePanelEvent, ResizableState, ResizeHandleContext,
-    h_resizable, resizable::PANEL_MIN_SIZE, resizable_panel, v_resizable,
+    ElementExt as _, LogicalStyledExt as _, Placement, ResizablePanelEvent, ResizableState,
+    ResizeHandleContext, h_resizable, resizable::PANEL_MIN_SIZE, resizable_panel, v_resizable,
 };
 
 use super::{
@@ -581,6 +581,24 @@ impl DockArea {
         self.commit(result, window, cx);
     }
 
+    /// Replace the slot sizes of the split at `node` in place.
+    pub fn set_split_sizes(
+        &mut self,
+        node: NodeId,
+        sizes: Vec<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(placement) = self.placement_of_node(node) else {
+            return;
+        };
+        let Some(tree) = self.tree_mut(placement) else {
+            return;
+        };
+        let result = tree.set_sizes(node, sizes.into_iter().map(Some).collect());
+        self.commit(result, window, cx);
+    }
+
     /// Put `panel` in a new tab group beside `node`.
     pub fn split_at(
         &mut self,
@@ -605,11 +623,89 @@ impl DockArea {
         let Some(region) = self.placement_of_panel(panel) else {
             return;
         };
+        let focused = window.focused(cx);
+        let had_focus = self
+            .panel(panel)
+            .is_some_and(|view| view.focus_handle(cx).contains_focused(window, cx));
+        // Prefer the same group, then the groups following it in layout order,
+        // then preceding groups from nearest to farthest. Preserve this order
+        // before normalization removes an emptied group or collapses its split.
+        let mut candidates = Vec::new();
+        if had_focus && let Some(tree) = self.layout(region) {
+            tree.root().walk(&mut |node| {
+                if matches!(node.kind(), PaneRef::Tabs { .. }) {
+                    candidates.push(node.id());
+                }
+            });
+            if let Some(ix) = tree
+                .find_panel_node(panel)
+                .and_then(|node| candidates.iter().position(|candidate| *candidate == node))
+            {
+                candidates = candidates[ix..]
+                    .iter()
+                    .chain(candidates[..ix].iter().rev())
+                    .copied()
+                    .collect();
+            }
+        }
         let Some(tree) = self.tree_mut(region) else {
             return;
         };
         let result = tree.remove_panel(panel);
         self.commit(result, window, cx);
+
+        // on_removed may deliberately focus another control (or clear focus).
+        // Automatic handoff is only the fallback when the callback left it alone.
+        if !had_focus || window.focused(cx) != focused {
+            return;
+        }
+        let next = candidates
+            .into_iter()
+            .find_map(|node| self.focus_target_in_group(node, cx))
+            .or_else(|| {
+                [
+                    DockPlacement::Center,
+                    DockPlacement::Left,
+                    DockPlacement::Right,
+                    DockPlacement::Bottom,
+                ]
+                .into_iter()
+                .filter(|placement| *placement != region)
+                .filter(|placement| {
+                    *placement == DockPlacement::Center
+                        || self
+                            .docks
+                            .get(placement)
+                            .is_some_and(|pane| pane.dock.is_open())
+                })
+                .find_map(|placement| {
+                    self.layout(placement)
+                        .and_then(|tree| self.focus_target_in_node(tree.root(), cx))
+                })
+            });
+        if let Some(next) = next {
+            next.focus_handle(cx).focus(window, cx);
+        }
+    }
+
+    fn focus_target_in_group(&self, node: NodeId, cx: &App) -> Option<Arc<dyn PanelView>> {
+        if self.zoomed.is_some_and(|zoom| zoom != Zoomed::Group(node)) {
+            return None;
+        }
+        let group = self.groups.get(&node)?.entity.read(cx);
+        if group.is_collapsed() {
+            return None;
+        }
+        group.active_panel(cx)
+    }
+
+    fn focus_target_in_node(&self, node: &PaneNode, cx: &App) -> Option<Arc<dyn PanelView>> {
+        match node.kind() {
+            PaneRef::Tabs { .. } => self.focus_target_in_group(node.id(), cx),
+            PaneRef::Split { children, .. } => children
+                .iter()
+                .find_map(|child| self.focus_target_in_node(child, cx)),
+        }
     }
 }
 
@@ -1217,21 +1313,23 @@ impl DockArea {
             DockPlacement::Right => self.dock_size(DockPlacement::Left),
             _ => None,
         };
-        let sizing = DockSizing::new(placement)
+        // Sizing reads the pointer against the edge the dock physically sits on.
+        let sizing = DockSizing::new(placement.physical(crate::LayoutDirection::global(cx)))
             .with_area_bounds(self.bounds)
             .with_opposite_dock_size(opposite.unwrap_or(px(0.)));
         let size = sizing
             .size_from_pointer(pointer)
             .min(sizing.clamp(Pixels::MAX));
 
+        let strip = self.renderer.closed_dock_extent(placement);
         let Some(pane) = self.docks.get_mut(&placement) else {
             return;
         };
         let was_open = pane.dock.is_open();
         if placement == DockPlacement::Bottom && pane.dock.is_collapsible() && size < PANEL_MIN_SIZE
         {
-            pane.dock.set_open(size > CLOSED_BOTTOM_STRIP);
-            pane.dock.set_live_size(Some(size.max(CLOSED_BOTTOM_STRIP)));
+            pane.dock.set_open(size > strip);
+            pane.dock.set_live_size(Some(size.max(strip)));
         } else {
             pane.dock.set_open(true);
             pane.dock.set_live_size(None);
@@ -1251,6 +1349,7 @@ impl DockArea {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let strip = self.renderer.closed_dock_extent(placement);
         let Some(pane) = self.docks.get_mut(&placement) else {
             return;
         };
@@ -1259,7 +1358,7 @@ impl DockArea {
         };
         pane.dock.set_live_size(None);
 
-        let open = size >= (CLOSED_BOTTOM_STRIP + PANEL_MIN_SIZE) / 2.;
+        let open = size >= (strip + PANEL_MIN_SIZE) / 2.;
         if open {
             pane.dock.set_size(PANEL_MIN_SIZE);
         }
@@ -1384,11 +1483,16 @@ impl DockArea {
         let pane = self.docks.get(&placement)?;
         let dock = self.dock_context(placement, &pane.dock);
 
-        // A closed left or right dock takes no space at all; a closed bottom
-        // dock keeps a strip so its tab bar stays clickable. Nothing is drawn
+        // A closed dock keeps what the renderer asks for: by default nothing
+        // at the sides and a strip at the bottom so its tab bar stays
+        // clickable. Nothing is drawn
         // for a dock with no extent, and the renderer is not asked for chrome
         // nobody can see.
-        let size = dock_extent(&dock);
+        let size = if dock.is_open() {
+            dock.size()
+        } else {
+            self.renderer.closed_dock_extent(placement)
+        };
         if size <= px(0.) {
             return Some(div().into_any_element());
         }
@@ -1460,8 +1564,8 @@ impl Render for DockArea {
             .relative()
             .size_full()
             .overflow_hidden()
-            .flex()
-            .flex_row()
+            // Left dock on the start edge: the right edge in RTL.
+            .flex_row_dir(cx)
             .on_prepaint(move |bounds, _, cx| {
                 area.update(cx, |area, _| area.bounds = bounds);
             })
@@ -1768,19 +1872,11 @@ impl DockContext {
     }
 }
 
-/// A closed bottom dock keeps this much, so its tab bar stays clickable. A
+/// What a closed bottom dock keeps by default, so its tab bar stays
+/// clickable. See [`DockAreaRenderer::closed_dock_extent`]. A
 /// closed side dock keeps nothing: there is no tab bar left to click at zero
 /// width, and reopening it is the application's to offer.
 pub const CLOSED_BOTTOM_STRIP: Pixels = px(29.);
-
-/// How much room a dock asks for along its own axis.
-pub fn dock_extent(dock: &DockContext) -> Pixels {
-    match (dock.is_open(), dock.placement()) {
-        (true, _) => dock.size(),
-        (false, DockPlacement::Bottom) => CLOSED_BOTTOM_STRIP,
-        (false, _) => px(0.),
-    }
-}
 
 /// The box a dock occupies: its extent along its own axis, full across, and
 /// held at that size rather than stretched by the row it sits in.
@@ -1861,6 +1957,20 @@ pub trait DockAreaRenderer: 'static {
         cx: &mut App,
     ) -> Option<AnyElement> {
         None
+    }
+
+    /// How much a closed dock keeps along its own axis.
+    ///
+    /// The default keeps [`CLOSED_BOTTOM_STRIP`] for the bottom dock, so its
+    /// tab bar stays clickable to reopen it, and nothing for a side dock. A
+    /// skin whose application offers its own toggle can return `px(0.)` for
+    /// the bottom dock too. The value also sets where a dragged bottom dock
+    /// snaps shut.
+    fn closed_dock_extent(&self, placement: DockPlacement) -> Pixels {
+        match placement {
+            DockPlacement::Bottom => CLOSED_BOTTOM_STRIP,
+            _ => px(0.),
+        }
     }
 
     /// One dock's chrome around its content: the title strip, the collapse
@@ -2437,6 +2547,63 @@ mod tests {
             "the written sizes are the ones on screen, not the ones the tree \
              was built from"
         );
+    }
+
+    #[gpui::test]
+    fn set_split_sizes_restores_a_share_and_reports_it(cx: &mut TestAppContext) {
+        let (area, cx) = setup(cx);
+        cx.update(|window, cx| {
+            let alpha = TestPanel::new("Alpha", cx);
+            let beta = TestPanel::new("Beta", cx);
+            area.update(cx, |area, cx| {
+                area.set_center(
+                    DockLayout::h_split()
+                        .child(DockLayout::tabs().panel(alpha), Some(px(300.)))
+                        .child(DockLayout::tabs().panel(beta), Some(px(300.))),
+                    window,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+
+        let root = cx.read(|cx| {
+            area.read(cx)
+                .layout(DockPlacement::Center)
+                .unwrap()
+                .root()
+                .id()
+        });
+        let events = Rc::new(Cell::new(0));
+        let observed = events.clone();
+        let _subscription = cx.update(|window, cx| {
+            window.subscribe(&area, cx, move |_, event: &DockEvent, _, _| {
+                if matches!(event, DockEvent::LayoutChanged) {
+                    observed.set(observed.get() + 1);
+                }
+            })
+        });
+
+        cx.update(|window, cx| {
+            area.update(cx, |area, cx| {
+                area.set_split_sizes(root, vec![px(100.), px(300.)], window, cx);
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(events.get(), 1);
+        let measured = cx.read(|cx| area.read(cx).splits[&root].entity.read(cx).sizes().clone());
+        let share = measured[0].as_f32() / (measured[0].as_f32() + measured[1].as_f32());
+        assert!((share - 0.25).abs() < 0.01, "measured {measured:?}");
+
+        cx.update(|window, cx| {
+            area.update(cx, |area, cx| {
+                area.set_split_sizes(root, vec![px(10.)], window, cx);
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(events.get(), 1);
+        let after = cx.read(|cx| area.read(cx).splits[&root].entity.read(cx).sizes().clone());
+        assert_eq!(after, measured);
     }
 
     /// A drop that splits carries no size — `TabGroup` builds

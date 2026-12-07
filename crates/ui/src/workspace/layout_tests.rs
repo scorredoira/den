@@ -828,7 +828,7 @@ fn the_mouse_zooms_the_preview_and_its_diagrams_fit(cx: &mut TestAppContext) {
     let tall = bounds(cx, "image diagram").size.height;
     assert!(normal > preview.size.width, "the case is wider than the preview: {normal:?} in {:?}", preview.size.width);
     let wheel = |cx: &mut gpui_kit::VisualTestContext, modifiers: Modifiers| {
-        cx.simulate_event(ScrollWheelEvent { position: preview.center(), delta: ScrollDelta::Lines(point(0., 1.)), modifiers, ..Default::default() });
+        cx.simulate_event(ScrollEvent { position: preview.center(), delta: ScrollDelta::Lines(point(0., 1.)), modifiers, ..Default::default() });
         cx.run_until_parked();
     };
     wheel(cx, Modifiers::none());
@@ -874,7 +874,7 @@ fn the_wheel_zooms_the_preview_under_it(cx: &mut TestAppContext) {
     cx.simulate_resize(size(px(1000.), px(600.)));
     cx.run_until_parked();
     // Both previews have the same selector: the left one is in the left half.
-    cx.simulate_event(ScrollWheelEvent {
+    cx.simulate_event(ScrollEvent {
         position: point(px(250.), px(300.)),
         delta: ScrollDelta::Lines(point(0., 1.)),
         modifiers: Modifiers::command(),
@@ -1031,7 +1031,7 @@ fn the_wheel_over_a_values_card_leaves_the_code(cx: &mut TestAppContext) {
     cx.simulate_mouse_move(card.center(), None, Modifiers::default());
     cx.run_until_parked();
     workspace.read_with(cx, |workspace, cx| assert!(workspace.debugger.read(cx).hover.is_some(), "the card stays after the move {card:?}"));
-    cx.simulate_event(ScrollWheelEvent {
+    cx.simulate_event(ScrollEvent {
         position: card.center(),
         delta: ScrollDelta::Pixels(point(px(0.), px(-200.))),
         ..Default::default()

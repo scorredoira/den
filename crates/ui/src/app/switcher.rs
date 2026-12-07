@@ -38,7 +38,7 @@ impl Den {
             return;
         }
         // From the menu, with no Cmd to let go of: straight to it.
-        if !window.modifiers().secondary() {
+        if !window.modifiers().secondary(cx) {
             self.activate(keys[1].clone(), window, cx);
             return;
         }
@@ -65,7 +65,7 @@ impl Den {
         };
         self.activate(key.clone(), window, cx);
         // From the menu, with no Cmd to let go of: nothing to say.
-        if window.modifiers().secondary() {
+        if window.modifiers().secondary(cx) {
             self.notice = Some(Notice { key, held: !cfg!(target_os = "macos") });
             cx.notify();
         }
@@ -214,7 +214,7 @@ impl Den {
 
     /// Cmd let go: enters the one selected, and Cmd-E's notice goes.
     pub(super) fn switcher_modifiers(&mut self, modifiers: &Modifiers, window: &mut Window, cx: &mut Context<Self>) {
-        if modifiers.secondary() {
+        if modifiers.secondary(cx) {
             return;
         }
         if self.notice.take().is_some() {

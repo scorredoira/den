@@ -272,6 +272,11 @@ pub enum LspOp {
     SignatureHelp,
     /// The file's symbols; `line` and `column` don't matter. Responds `Symbols`.
     Symbols,
+    /// Starts the file's server and opens the file so later requests don't wait
+    /// on cold start; `line` and `column` don't matter. Responds `Ok`.
+    Warm,
+    /// Type and documentation at the cursor. Responds `Hover`.
+    Hover,
 }
 
 /// The signature of the call the cursor is in.
@@ -489,6 +494,8 @@ pub enum Response {
     /// if it changed; `files` the others written; `changes` how many
     /// places changed in all.
     Renamed { server: Option<String>, text: Option<String>, files: usize, changes: usize },
+    /// Markdown hover content at the cursor, or `None` if there is nothing.
+    Hover(Option<String>),
 }
 
 /// A commit of the history's graph.

@@ -134,20 +134,43 @@ fn is_word(ch: char) -> bool {
 fn matching(list: u64, items: &[LspCompletion], prefix: &str, line: u32, column: u32) -> Vec<CompletionItem> {
     let mut matcher = Matcher::new(Config::DEFAULT);
     let pattern = Pattern::parse(prefix, CaseMatching::Smart, Normalization::Smart);
+    let prefix_lower = prefix.to_lowercase();
     let mut buf = Vec::new();
-    let mut scored: Vec<(u32, usize, &LspCompletion)> = items
+    // Rank like VS Code: exact > case-sensitive prefix > case-insensitive exact
+    // > case-insensitive prefix (preserving the server's `sortText` order in
+    // each prefix tier so local `b` beats auto-import `BookingScreen`) > fuzzy.
+    let mut scored: Vec<(u8, u32, usize, &LspCompletion)> = items
         .iter()
         .enumerate()
         .filter_map(|(ix, item)| {
-            let score = if prefix.is_empty() { 0 } else { pattern.score(Utf32Str::new(&item.filter, &mut buf), &mut matcher)? };
-            Some((score, ix, item))
+            if prefix.is_empty() {
+                return Some((0, 0, ix, item));
+            }
+            let filter = &item.filter;
+            let tier = if filter == prefix {
+                0
+            } else if filter.starts_with(prefix) {
+                1
+            } else if filter.to_lowercase() == prefix_lower {
+                2
+            } else if filter.to_lowercase().starts_with(&prefix_lower) {
+                3
+            } else {
+                let score = pattern.score(Utf32Str::new(filter, &mut buf), &mut matcher)?;
+                return Some((4, score, ix, item));
+            };
+            Some((tier, 0, ix, item))
         })
         .collect();
-    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| (&a.2.sort, &a.2.label).cmp(&(&b.2.sort, &b.2.label))));
+    scored.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| (&a.3.sort, &a.3.label).cmp(&(&b.3.sort, &b.3.label)))
+    });
     scored
         .into_iter()
         .take(SHOWN)
-        .map(|(_, ix, item)| CompletionItem {
+        .map(|(_, _, ix, item)| CompletionItem {
             label: item.label.clone(),
             kind: item.kind.and_then(|kind| serde_json::from_value(kind.into()).ok()),
             detail: item.detail.clone(),
@@ -194,5 +217,68 @@ mod tests {
         assert_eq!(labels(matching(1, &items, "gd", 0, 6)), ["getDB"]);
         let shown = matching(7, &items, "sa", 0, 6);
         assert_eq!(shown[0].data, Some(serde_json::json!({ "list": 7, "item": 0 })));
+    }
+
+    #[test]
+    fn exact_and_case_matching_prefix_beat_camel_case_fuzzy() {
+        let items = [item("BookingScreen", "16"), item("back", "11"), item("b", "11")];
+        let labels = |shown: Vec<CompletionItem>| shown.into_iter().map(|item| item.label).collect::<Vec<_>>();
+        assert_eq!(labels(matching(1, &items, "b", 0, 5)), ["b", "back", "BookingScreen"]);
+        assert_eq!(labels(matching(1, &items, "B", 0, 5)), ["BookingScreen", "b", "back"]);
+    }
+
+    #[gpui_kit::test]
+    fn dot_completion_has_final_bounds_on_first_frame(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::component::input::{Editor, EditorState};
+        use gpui_kit::{AppContext as _, Entity, EntityInputHandler as _, IntoElement, ParentElement, Render, Styled, VisualTestContext, Window, div, px};
+
+        struct Harness {
+            editor: Entity<EditorState>,
+        }
+        impl Render for Harness {
+            fn render(&mut self, _: &mut Window, _: &mut gpui_kit::Context<Self>) -> impl IntoElement {
+                div().size_full().child(Editor::new(&self.editor))
+            }
+        }
+
+        cx.update(gpui_kit::init);
+        let (harness, cx) = cx.add_window_view(|window, cx| Harness {
+            editor: cx.new(|cx| EditorState::new(window, cx).language("typescript").default_value("        b")),
+        });
+        let editor = harness.read_with(cx, |h, _| h.editor.clone());
+        VisualTestContext::update(cx, |window, cx| window.draw(cx).clear(cx));
+
+        let before_dot = editor.read_with(cx, |e, _| e.range_to_bounds(&(9..9)).unwrap());
+
+        // Type `.` and present completions before the next frame paints, simulating
+        // a fast LSP response arriving within the same frame as the keystroke.
+        editor.update_in(cx, |state, window, cx| {
+            state.replace_text_in_range(Some(9..9), ".", window, cx);
+            state.present_completion_items(
+                10,
+                "",
+                vec![
+                    CompletionItem { label: "cancelledAt".into(), ..Default::default() },
+                    CompletionItem { label: "end".into(), ..Default::default() },
+                ],
+                cx,
+            );
+        });
+
+        VisualTestContext::update(cx, |window, cx| window.draw(cx).clear(cx));
+        let frame1 = cx.debug_bounds("completion-menu").expect("completion-menu drawn on frame 1");
+        let after_dot = editor.read_with(cx, |e, _| e.range_to_bounds(&(10..10)).unwrap());
+
+        VisualTestContext::update(cx, |window, cx| window.draw(cx).clear(cx));
+        let frame2 = cx.debug_bounds("completion-menu").expect("completion-menu drawn on frame 2");
+
+        assert!(after_dot.origin.x > before_dot.origin.x, "caret moved right after '.'");
+        assert!(
+            (frame1.origin.x - (after_dot.origin.x - px(27.))).abs() <= px(0.5),
+            "frame 1 already aligned after '.': got {:?}, expected {:?}",
+            frame1.origin.x,
+            after_dot.origin.x - px(27.),
+        );
+        assert_eq!(frame1, frame2, "completion menu must not reposition between frame 1 and frame 2");
     }
 }

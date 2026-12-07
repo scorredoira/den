@@ -3,9 +3,12 @@
 //! applied immediately, without touching the components' own (the editor, the
 //! terminal).
 
-use std::collections::VecDeque;
+use std::{collections::VecDeque, rc::Rc};
 
-use gpui_kit::{Action, App, Global, KeyBinding, Keystroke, Modifiers, NoAction, is_no_action};
+use gpui_kit::{
+    Action, App, Global, KeyBinding, KeyBindingContextPredicate, Keystroke, Modifiers, NoAction,
+    OperatingSystem, is_no_action,
+};
 
 use crate::{config::Config, *};
 
@@ -16,7 +19,7 @@ pub struct Shortcut {
     pub default: &'static str,
     /// What it's listed under in Keyboard Shortcuts (`SECTIONS`).
     pub section: &'static str,
-    bind: fn(&str) -> KeyBinding,
+    bind: fn(&str, &App) -> KeyBinding,
     action: fn() -> Box<dyn Action>,
 }
 
@@ -28,7 +31,7 @@ macro_rules! shortcuts {
             label: $label,
             default: $keys,
             section: $section,
-            bind: |keys| KeyBinding::new(keys, $action, None),
+            bind: |keys, cx| bind_key(keys, $action, None, cx),
             action: || Box::new($action),
         }),*),*];
     };
@@ -198,8 +201,26 @@ pub fn in_plain_editor(name: &str) -> bool {
 
 /// `mac` on the Mac; `other` on Linux and Windows, for the shortcuts used from
 /// the terminal, where Ctrl plus a letter is the shell's (see `for_the_shell`).
-const fn mac_or(mac: &'static str, other: &'static str) -> &'static str {
+pub const fn mac_or(mac: &'static str, other: &'static str) -> &'static str {
     if cfg!(target_os = "macos") { mac } else { other }
+}
+
+/// Host operating system for resolving `secondary-` and unparsing keystrokes.
+pub const fn host_os() -> OperatingSystem {
+    if cfg!(target_os = "macos") {
+        OperatingSystem::Mac
+    } else if cfg!(target_os = "windows") {
+        OperatingSystem::Windows
+    } else {
+        OperatingSystem::Linux
+    }
+}
+
+fn bind_key(keys: &str, action: impl Action, context: Option<&str>, cx: &App) -> KeyBinding {
+    let context_predicate =
+        context.map(|context| Rc::new(KeyBindingContextPredicate::parse(context).unwrap()));
+    KeyBinding::load(keys, Box::new(action), context_predicate, false, None, cx)
+        .unwrap_or_else(|err| panic!("invalid keybinding {keys:?}: {err}"))
 }
 
 impl Shortcut {
@@ -217,7 +238,9 @@ pub fn keys(shortcut: &Shortcut, cx: &App) -> Option<Keystroke> {
 /// `""` is no shortcut: gpui parses it as a keystroke with no key, which
 /// every removed shortcut would share.
 pub fn parse(keys: &str) -> Option<Keystroke> {
-    Keystroke::parse(keys).ok().filter(|keystroke| !keystroke.key.is_empty())
+    Keystroke::parse_with_os(keys, host_os())
+        .ok()
+        .filter(|keystroke| !keystroke.key.is_empty())
 }
 
 /// Gives the shortcut `id` these keys (`""`, none; the default's, back to
@@ -254,7 +277,7 @@ pub fn keep_recent_keys(cx: &mut App) {
         let action = event.action.as_ref().map_or("nothing", |action| action.name());
         let context: Vec<&str> =
             event.context_stack.iter().filter_map(|context| context.primary()).map(|entry| entry.key.as_ref()).collect();
-        let line = format!("{}\t{action}\t{}", event.keystroke.unparse(), context.join(" > "));
+        let line = format!("{}\t{action}\t{}", event.keystroke.unparse(host_os()), context.join(" > "));
         let recent = &mut cx.global_mut::<RecentKeys>().0;
         if recent.len() == RECENT_KEYS {
             recent.pop_front();
@@ -276,7 +299,7 @@ pub fn list(cx: &App) -> String {
     SHORTCUTS
         .iter()
         .map(|shortcut| {
-            let keys = keys(shortcut, cx).map_or("-".to_string(), |keys| keys.unparse());
+            let keys = keys(shortcut, cx).map_or("-".to_string(), |keys| keys.unparse(host_os()));
             let default = if changed(shortcut, cx) { format!(" (default {})", if shortcut.default.is_empty() { "-" } else { shortcut.default }) } else { String::new() };
             format!("{}\t{keys}\t{}{default}\n", shortcut.id, shortcut.label)
         })
@@ -311,7 +334,7 @@ pub fn apply(cx: &mut App) {
     let keystrokes: Vec<Keystroke> = SHORTCUTS.iter().filter_map(|shortcut| keys(shortcut, cx)).collect();
     let bindings: Vec<KeyBinding> = SHORTCUTS
         .iter()
-        .filter_map(|shortcut| Some((shortcut.bind)(&keys(shortcut, cx)?.unparse())))
+        .filter_map(|shortcut| Some((shortcut.bind)(&keys(shortcut, cx)?.unparse(host_os()), cx)))
         .collect();
     cx.clear_key_bindings();
     cx.bind_keys(others);
@@ -325,7 +348,7 @@ pub fn apply(cx: &mut App) {
         plus.key = "+".into();
         plus.modifiers.shift = false;
         if owner(&plus, cx).is_none() {
-            cx.bind_keys([KeyBinding::new(&plus.unparse(), ZoomInPreview, None)]);
+            cx.bind_keys([bind_key(&plus.unparse(host_os()), ZoomInPreview, None, cx)]);
         }
     }
     // After the app's, so they win inside the editor (see `editing::keymap`).
@@ -333,12 +356,12 @@ pub fn apply(cx: &mut App) {
     // Also after the app's: a binding without context and one in the focused
     // terminal are equally deep, and the later one wins.
     if !cfg!(target_os = "macos") {
-        cx.bind_keys(
-            keystrokes
-                .iter()
-                .filter(|keystroke| for_the_shell(keystroke))
-                .map(|keystroke| KeyBinding::new(&keystroke.unparse(), NoAction, Some("Terminal"))),
-        );
+        let shell_bindings: Vec<KeyBinding> = keystrokes
+            .iter()
+            .filter(|keystroke| for_the_shell(keystroke))
+            .map(|keystroke| bind_key(&keystroke.unparse(host_os()), NoAction, Some("Terminal"), cx))
+            .collect();
+        cx.bind_keys(shell_bindings);
     }
 }
 
@@ -379,8 +402,9 @@ mod tests {
         let mut seen = HashSet::new();
         // "" has no keys: the command palette runs it.
         for shortcut in SHORTCUTS.iter().filter(|shortcut| !shortcut.default.is_empty()) {
-            let keys = Keystroke::parse(shortcut.default).unwrap_or_else(|_| panic!("{}", shortcut.default));
-            assert!(seen.insert(keys.unparse()), "{} repeated", shortcut.default);
+            let keys = Keystroke::parse_with_os(shortcut.default, super::host_os())
+                .unwrap_or_else(|_| panic!("{}", shortcut.default));
+            assert!(seen.insert(keys.unparse(super::host_os())), "{} repeated", shortcut.default);
         }
         let ids: HashSet<&str> = SHORTCUTS.iter().map(|shortcut| shortcut.id).collect();
         assert_eq!(ids.len(), SHORTCUTS.len());
@@ -394,7 +418,9 @@ mod tests {
 
     #[test]
     fn only_ctrl_and_a_letter_goes_to_the_shell() {
-        let shell = |keys: &str| super::for_the_shell(&Keystroke::parse(keys).unwrap());
+        let shell = |keys: &str| {
+            super::for_the_shell(&Keystroke::parse_with_os(keys, super::host_os()).unwrap())
+        };
         assert!(shell("ctrl-d"));
         assert!(shell("ctrl-w"));
         assert!(!shell("ctrl-shift-d"));

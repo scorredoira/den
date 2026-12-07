@@ -27,7 +27,7 @@ actions!(find_bar, [NextMatch, PreviousMatch, CloseFind]);
 pub fn keymap() -> Vec<KeyBinding> {
     let context = Some("FindBar");
     vec![
-        KeyBinding::new("secondary-f", input::Search, Some("Workspace")),
+        KeyBinding::new(crate::shortcuts::mac_or("cmd-f", "ctrl-f"), input::Search, Some("Workspace")),
         KeyBinding::new("enter", NextMatch, context),
         KeyBinding::new("shift-enter", PreviousMatch, context),
         KeyBinding::new("escape", CloseFind, context),

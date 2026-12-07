@@ -55,19 +55,19 @@ pub fn keymap() -> Vec<KeyBinding> {
         KeyBinding::new("down", SelectNext, context),
         KeyBinding::new("shift-up", ExtendPrev, context),
         KeyBinding::new("shift-down", ExtendNext, context),
-        KeyBinding::new("secondary-a", SelectAll, context),
+        KeyBinding::new(crate::shortcuts::mac_or("cmd-a", "ctrl-a"), SelectAll, context),
         KeyBinding::new("escape", ClearSelection, context),
         KeyBinding::new("left", Collapse, context),
         KeyBinding::new("right", Expand, context),
         KeyBinding::new("enter", Rename, context),
         KeyBinding::new("f2", Rename, context),
-        KeyBinding::new("secondary-backspace", Trash, context),
+        KeyBinding::new(crate::shortcuts::mac_or("cmd-backspace", "ctrl-backspace"), Trash, context),
         KeyBinding::new("delete", Trash, context),
-        KeyBinding::new("secondary-down", OpenSelected, context),
-        KeyBinding::new("secondary-x", CutFiles, context),
-        KeyBinding::new("secondary-c", CopyFiles, context),
-        KeyBinding::new("secondary-v", PasteFiles, context),
-        KeyBinding::new("secondary-z", UndoFiles, context),
+        KeyBinding::new(crate::shortcuts::mac_or("cmd-down", "ctrl-down"), OpenSelected, context),
+        KeyBinding::new(crate::shortcuts::mac_or("cmd-x", "ctrl-x"), CutFiles, context),
+        KeyBinding::new(crate::shortcuts::mac_or("cmd-c", "ctrl-c"), CopyFiles, context),
+        KeyBinding::new(crate::shortcuts::mac_or("cmd-v", "ctrl-v"), PasteFiles, context),
+        KeyBinding::new(crate::shortcuts::mac_or("cmd-z", "ctrl-z"), UndoFiles, context),
     ]
 }
 
@@ -525,7 +525,7 @@ impl FileTree {
         };
         self.cancel_edit(cx);
         let modifiers = event.modifiers();
-        if modifiers.secondary() || modifiers.shift {
+        if modifiers.secondary(cx) || modifiers.shift {
             if modifiers.shift {
                 self.extend_to(path, cx);
             } else {

@@ -27,7 +27,7 @@ gpui-kit             The one crate applications depend on
 
 `gpui-kit` pins the matching GPUI release and re-exports GPUI, base, component,
 and assets, so a Rust application lists a single dependency. JavaScript extension
-hosts add `gpui-shell` separately; `gpui-component-shell` supplies the styled catalog.
+hosts add `gpui-shell` separately; its default `components` feature supplies the styled catalog.
 
 See the [executable application recipe and AI-assisted development acceptance checks](examples/ai_recipes/README.md) for a tested starting point and verification commands.
 
@@ -119,7 +119,7 @@ commercial desktop application rather than designed in isolation.
 
 ```toml
 [dependencies]
-gpui-kit = "0.6"
+gpui-kit = "0.7"
 ```
 
 `gpui-kit` always brings in GPUI and `gpui-base`; `gpui-component` and the
@@ -128,11 +128,36 @@ features off to keep only the layers you use. The `gpui-component` features (`in
 `tree-sitter`, and each `tree-sitter-<language>`) are available under the same
 names.
 
+### GPUI Fast
+
+Enable the optional `gpui-fast` feature to select [GPUI Fast](https://github.com/longbridge/gpui-fast)
+for the core, native platforms, WebAssembly, and every enabled Kit layer:
+
+```toml
+[dependencies]
+gpui-kit = { version = "0.7", features = ["gpui-fast"] }
+```
+
+Keep the same imports, initialization, and test macros; no application `[patch]`
+or crate alias is needed. The default backend remains the pinned upstream GPUI
+snapshot, selected by the default `gpui-pre` feature. To build on Fast alone and
+skip compiling upstream GPUI, turn default features off and list the ones you use:
+
+```toml
+[dependencies]
+gpui-kit = { version = "0.12", default-features = false, features = ["gpui-fast", "component", "assets", "x11"] }
+```
+
+Upstream GPUI still compiles if any crate in your graph enables `gpui-pre`, for
+example by depending on a Kit crate with default features. See [Getting Started](https://gpui-kit.com/docs/getting-started)
+for feature combinations and comparison commands.
+
 ### Basic Example
 
 ```rs
 use gpui_kit::component::button::*;
 use gpui_kit::component::*;
+use gpui_kit::component::label::Label;
 use gpui_kit::*;
 
 pub struct HelloWorld;
@@ -144,7 +169,7 @@ impl Render for HelloWorld {
             .size_full()
             .items_center()
             .justify_center()
-            .child("Hello, World!")
+            .child(Label::new("Hello, World!"))
             .child(
                 Button::new("ok")
                     .primary()
@@ -189,6 +214,17 @@ npx skills add longbridge/gpui-kit
 | ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
 | `gpui-kit`               | Setup, component catalog, usage patterns, GPUI mechanics (elements, entities, async, focus, actions, tests), and the Coding Guides. |
 | `gpui-kit-design-guides` | The Design Guides: layout, spacing, hierarchy, interaction states, overlays, and interface copy.                                    |
+
+### Claude Code plugin
+
+Claude Code users can install both skills as one plugin instead:
+
+```text
+/plugin marketplace add longbridge/gpui-kit
+/plugin install gpui-kit@gpui-kit
+```
+
+The skills are then available as `/gpui-kit:gpui-kit` and `/gpui-kit:gpui-kit-design-guides`. The plugin uses the `skills/` directory on `main`, so it tracks the latest GPUI Kit API; run `/plugin marketplace update gpui-kit` to update and `/plugin uninstall gpui-kit@gpui-kit` to remove it.
 
 ## Development
 
@@ -236,6 +272,10 @@ Check out [CONTRIBUTING.md](CONTRIBUTING.md) for more details.
 ## Compare to others
 
 See the [comparison with Iced, egui and Qt 6](https://gpui-kit.com/docs/comparison) on the site.
+
+## Related project: Native Shell
+
+[Native Shell](https://nsh.dev) ([source](https://github.com/longbridge/native-shell)) is a sibling project that lets AI generate UI and renders it natively on iOS, Android, Linux (GTK) and macOS (AppKit). Its GPUI desktop backend is in development and will be built on GPUI Kit.
 
 ## License
 

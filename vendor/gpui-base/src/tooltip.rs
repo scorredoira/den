@@ -1,9 +1,9 @@
 use std::{rc::Rc, time::Duration};
 
 use gpui::{
-    AnyElement, AnyView, App, Bounds, Context, DispatchPhase, Div, ElementId, InteractiveElement,
-    IntoElement, MouseMoveEvent, ParentElement, Pixels, Point, Render, RenderOnce, Role, Stateful,
-    StatefulInteractiveElement, Styled, Subscription, Task, Window, canvas, deferred, div,
+    AnyElement, AnyTooltip, AnyView, App, AppContext as _, Bounds, Context, Div, ElementId,
+    EmptyView, Global, InteractiveElement, IntoElement, ParentElement, Pixels, Render, RenderOnce,
+    Role, Stateful, StatefulInteractiveElement, Styled, Task, Window, canvas, deferred, div,
     prelude::FluentBuilder as _, px,
 };
 
@@ -11,8 +11,6 @@ use crate::{Placement, Positioner};
 
 const TOOLTIP_PRIORITY: usize = 200;
 const WINDOW_MARGIN: Pixels = px(4.);
-const GRACE_PERIOD: Duration = Duration::from_millis(300);
-const SHOW_DELAY: Duration = Duration::from_millis(500);
 
 type TooltipBuilder = Rc<dyn Fn(&mut Window, &mut App) -> AnyView>;
 type TooltipRenderer = Rc<dyn Fn(AnyView, TooltipTransition, &mut Window, &mut App) -> AnyElement>;
@@ -52,12 +50,77 @@ impl RenderOnce for Tooltip {
     }
 }
 
+/// Application-wide timing for tooltips shown through [`TooltipOverlay`].
+///
+/// Read on every show and hide request, so installing new defaults takes
+/// effect in windows that are already open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TooltipDefaults {
+    show_delay: Duration,
+    grace_period: Duration,
+}
+
+impl Global for TooltipDefaults {}
+
+impl TooltipDefaults {
+    /// Creates the Base defaults: a 500 ms show delay and a 300 ms grace period.
+    pub fn new() -> Self {
+        Self {
+            show_delay: Duration::from_millis(500),
+            grace_period: Duration::from_millis(300),
+        }
+    }
+
+    /// Sets how long the pointer must rest on a trigger before its tooltip shows.
+    pub fn with_show_delay(mut self, delay: Duration) -> Self {
+        self.show_delay = delay;
+        self
+    }
+
+    /// Sets how long a tooltip stays after the pointer leaves its trigger.
+    ///
+    /// Entering another trigger within this period switches to its tooltip
+    /// without waiting for the show delay.
+    pub fn with_grace_period(mut self, period: Duration) -> Self {
+        self.grace_period = period;
+        self
+    }
+
+    /// How long the pointer must rest on a trigger before its tooltip shows.
+    pub fn show_delay(&self) -> Duration {
+        self.show_delay
+    }
+
+    /// How long a tooltip stays after the pointer leaves its trigger.
+    pub fn grace_period(&self) -> Duration {
+        self.grace_period
+    }
+
+    /// Installs these defaults for the whole application.
+    pub fn install(self, cx: &mut App) {
+        cx.set_global(self);
+    }
+
+    /// Returns the installed defaults, or the Base ones when none were.
+    pub fn global(cx: &App) -> Self {
+        cx.try_global::<Self>().copied().unwrap_or_default()
+    }
+}
+
+impl Default for TooltipDefaults {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Content requested by a tooltip trigger.
 #[derive(Clone)]
 pub struct TooltipRequest {
     build: TooltipBuilder,
     trigger_bounds: Bounds<Pixels>,
     preferred_placement: Option<Placement>,
+    offset: Pixels,
+    show_delay: Option<Duration>,
 }
 
 impl TooltipRequest {
@@ -69,11 +132,31 @@ impl TooltipRequest {
             build: Rc::new(build),
             trigger_bounds,
             preferred_placement: None,
+            offset: px(0.),
+            show_delay: None,
         }
     }
 
-    pub fn placement(mut self, placement: Placement) -> Self {
+    /// Prefers a side for the tooltip, falling back when it does not fit.
+    pub fn with_placement(mut self, placement: Placement) -> Self {
         self.preferred_placement = Some(placement);
+        self
+    }
+
+    #[deprecated(note = "use `with_placement`")]
+    pub fn placement(self, placement: Placement) -> Self {
+        self.with_placement(placement)
+    }
+
+    /// Sets the gap between the trigger and tooltip. Defaults to zero.
+    pub fn with_offset(mut self, offset: Pixels) -> Self {
+        self.offset = offset;
+        self
+    }
+
+    /// Overrides [`TooltipDefaults::show_delay`] for this trigger.
+    pub fn with_show_delay(mut self, delay: Duration) -> Self {
+        self.show_delay = Some(delay);
         self
     }
 }
@@ -98,9 +181,6 @@ pub enum TooltipTransition {
 pub struct TooltipOverlay {
     enabled: bool,
     content: Option<TooltipRequest>,
-    /// (den) What `show_task` will show: the overlay watches the mouse for it
-    /// too (see `render`).
-    pending: Option<Bounds<Pixels>>,
     previous_bounds: Option<Bounds<Pixels>>,
     epoch: usize,
     had_recent_tooltip: bool,
@@ -108,9 +188,11 @@ pub struct TooltipOverlay {
     is_switching: bool,
     show_task: Option<Task<()>>,
     hide_task: Option<Task<()>>,
-    /// (den) Hides the tooltip on any key in its window (see `request_show`).
-    keys: Option<Subscription>,
     renderer: TooltipRenderer,
+    /// An empty GPUI tooltip that holds the window's one tooltip place while
+    /// this overlay shows one, so a native `.tooltip()` around the trigger
+    /// does not show as well.
+    native_placeholder: Option<AnyView>,
 }
 
 impl TooltipOverlay {
@@ -118,7 +200,6 @@ impl TooltipOverlay {
         Self {
             enabled: !crate::is_mobile(),
             content: None,
-            pending: None,
             previous_bounds: None,
             epoch: 0,
             had_recent_tooltip: false,
@@ -126,8 +207,8 @@ impl TooltipOverlay {
             is_switching: false,
             show_task: None,
             hide_task: None,
-            keys: None,
             renderer: Rc::new(|view, _, _, _| div().child(view).into_any_element()),
+            native_placeholder: None,
         }
     }
 
@@ -155,24 +236,15 @@ impl TooltipOverlay {
         if !self.enabled {
             return;
         }
-        // (den) A key hides it, as GPUI's own tooltips: Escape may close what
-        // the mouse is on, and nothing would say it was left. Keys go down the
-        // focus path, which the overlay is not on, so it observes them all.
-        if self.keys.is_none() {
-            let own = window.window_handle();
-            self.keys = Some(cx.observe_keystrokes(move |this, _, window, cx| {
-                if window.window_handle() == own {
-                    this.hide(cx);
-                }
-            }));
-        }
         self.hide_task = None;
+        let show_delay = content
+            .show_delay
+            .unwrap_or_else(|| TooltipDefaults::global(cx).show_delay);
         let was_visible = self.content.is_some();
-        if was_visible || self.had_recent_tooltip {
+        if was_visible || self.had_recent_tooltip || show_delay.is_zero() {
             self.previous_bounds = self.content.as_ref().map(|content| content.trigger_bounds);
             self.content = Some(content);
             self.show_task = None;
-            self.pending = None;
             self.is_switching = was_visible;
             self.animation_epoch += 1;
             cx.notify();
@@ -180,14 +252,10 @@ impl TooltipOverlay {
         }
 
         let epoch = self.next_epoch();
-        self.pending = Some(content.trigger_bounds);
-        // (den) Drawn again so the overlay watches the mouse while it waits.
-        cx.notify();
         self.show_task = Some(cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor().timer(SHOW_DELAY).await;
+            cx.background_executor().timer(show_delay).await;
             let _ = this.update_in(cx, |this, _, cx| {
                 if this.epoch == epoch {
-                    this.pending = None;
                     this.content = Some(content);
                     this.previous_bounds = None;
                     this.is_switching = false;
@@ -200,16 +268,14 @@ impl TooltipOverlay {
 
     pub fn request_hide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_task = None;
-        if self.pending.take().is_some() {
-            cx.notify();
-        }
         if self.content.is_none() {
             return;
         }
         let epoch = self.next_epoch();
+        let grace_period = TooltipDefaults::global(cx).grace_period;
         self.had_recent_tooltip = true;
         self.hide_task = Some(cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor().timer(GRACE_PERIOD).await;
+            cx.background_executor().timer(grace_period).await;
             let _ = this.update_in(cx, |this, _, cx| {
                 if this.epoch == epoch {
                     this.content = None;
@@ -223,13 +289,11 @@ impl TooltipOverlay {
 
     pub fn hide(&mut self, cx: &mut Context<Self>) {
         let changed = self.content.is_some()
-            || self.pending.is_some()
             || self.previous_bounds.is_some()
             || self.had_recent_tooltip
             || self.show_task.is_some()
             || self.hide_task.is_some();
         self.content = None;
-        self.pending = None;
         self.previous_bounds = None;
         self.had_recent_tooltip = false;
         self.is_switching = false;
@@ -237,27 +301,6 @@ impl TooltipOverlay {
         self.hide_task = None;
         if changed {
             cx.notify();
-        }
-    }
-
-    /// (den) The mouse moved to `position`: off the trigger, the tooltip goes
-    /// as if the trigger had been left. A trigger that went away under the
-    /// mouse (a bar closed with Escape) never says it was left, and its
-    /// tooltip stayed on screen for good.
-    fn mouse_moved(
-        &mut self,
-        position: Point<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let trigger = self
-            .content
-            .as_ref()
-            .map(|content| content.trigger_bounds)
-            .or(self.pending);
-        let hiding = self.content.is_some() && self.hide_task.is_some();
-        if trigger.is_some_and(|bounds| !bounds.contains(&position)) && !hiding {
-            self.request_hide(window, cx);
         }
     }
 }
@@ -270,26 +313,8 @@ impl Default for TooltipOverlay {
 
 impl Render for TooltipOverlay {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // (den) While a tooltip is shown or about to be, the mouse leaving its
-        // trigger hides it, whether or not the trigger is still drawn (see
-        // `mouse_moved`).
-        let watch = (self.content.is_some() || self.pending.is_some()).then(|| {
-            let this = cx.weak_entity();
-            canvas(
-                |_, _, _| (),
-                move |_, _, window, _| {
-                    window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-                        if phase == DispatchPhase::Capture {
-                            let _ = this.update(cx, |this, cx| {
-                                this.mouse_moved(event.position, window, cx)
-                            });
-                        }
-                    });
-                },
-            )
-        });
         let Some(content) = self.content.as_ref() else {
-            return div().children(watch).into_any_element();
+            return div().into_any_element();
         };
         let view = (content.build)(window, cx);
         let transition = match (self.is_switching, self.previous_bounds) {
@@ -303,19 +328,35 @@ impl Render for TooltipOverlay {
             },
         };
         let rendered = (self.renderer)(view, transition, window, cx);
-        div()
-            .children(watch)
-            .child(
-                deferred(
+        let placeholder = self
+            .native_placeholder
+            .get_or_insert_with(|| cx.new(|_| EmptyView).into())
+            .clone();
+        deferred(
+            div()
+                .child(
                     TooltipPositioner::new(content.trigger_bounds)
+                        .offset(content.offset)
                         .when_some(content.preferred_placement, |this, placement| {
                             this.placement(placement)
                         })
                         .child(rendered),
                 )
-                .with_priority(TOOLTIP_PRIORITY),
-            )
-            .into_any_element()
+                // GPUI draws only the last tooltip requested in a frame, and
+                // this layer is prepainted after the content and its popups.
+                .child(canvas(
+                    move |_, window, _| {
+                        window.set_tooltip(AnyTooltip {
+                            view: placeholder,
+                            mouse_position: window.mouse_position(),
+                            check_visible_and_update: Rc::new(|_, _, _| true),
+                        });
+                    },
+                    |_, _, _, _| {},
+                )),
+        )
+        .with_priority(TOOLTIP_PRIORITY)
+        .into_any_element()
     }
 }
 
@@ -332,6 +373,12 @@ impl TooltipPositioner {
 
     pub fn placement(mut self, placement: Placement) -> Self {
         self.0 = self.0.placement(placement);
+        self
+    }
+
+    /// Sets the gap between the trigger and tooltip. Defaults to zero.
+    pub fn offset(mut self, offset: Pixels) -> Self {
+        self.0 = self.0.offset(offset);
         self
     }
 }
@@ -353,10 +400,115 @@ impl IntoElement for TooltipPositioner {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{AppContext as _, point, size};
+    use gpui::{point, size};
 
     fn bounds(x: f32, y: f32, width: f32, height: f32) -> Bounds<Pixels> {
         Bounds::new(point(px(x), px(y)), size(px(width), px(height)))
+    }
+
+    #[gpui::test]
+    fn request_offset_reaches_popup_layout_and_preserves_edge_placement(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use std::cell::Cell;
+
+        struct Content(Rc<Cell<Option<Bounds<Pixels>>>>);
+        impl Render for Content {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let measured = self.0.clone();
+                gpui::canvas(
+                    move |bounds, _, _| measured.set(Some(bounds)),
+                    |_, _, _, _| {},
+                )
+                .w(px(40.))
+                .h(px(24.))
+            }
+        }
+
+        struct Harness(gpui::Entity<TooltipOverlay>);
+        impl Render for Harness {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(self.0.clone())
+            }
+        }
+
+        let measured = Rc::new(Cell::new(None));
+        let (harness, cx) = cx.add_window_view(|_, cx| Harness(cx.new(|_| TooltipOverlay::new())));
+        let overlay = cx.update(|_, cx| harness.read(cx).0.clone());
+        cx.simulate_resize(size(px(500.), px(400.)));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let height = cx.update(|window, _| f32::from(window.viewport_size().height));
+        for (trigger, placement, offset, expected) in [
+            (
+                bounds(100., 100., 40., 20.),
+                Placement::Top,
+                None,
+                point(px(100.), px(76.)),
+            ),
+            (
+                bounds(100., 100., 40., 20.),
+                Placement::Top,
+                Some(px(4.)),
+                point(px(100.), px(72.)),
+            ),
+            (
+                bounds(100., 100., 40., 20.),
+                Placement::Bottom,
+                Some(px(8.)),
+                point(px(100.), px(128.)),
+            ),
+            (
+                bounds(100., 100., 40., 20.),
+                Placement::Left,
+                Some(px(4.)),
+                point(px(56.), px(98.)),
+            ),
+            (
+                bounds(100., 100., 40., 20.),
+                Placement::Right,
+                Some(px(8.)),
+                point(px(148.), px(98.)),
+            ),
+            (
+                bounds(100., 4., 40., 20.),
+                Placement::Top,
+                Some(px(4.)),
+                point(px(100.), px(28.)),
+            ),
+            (
+                bounds(100., height - 24., 40., 20.),
+                Placement::Bottom,
+                Some(px(4.)),
+                point(px(100.), px(height - 52.)),
+            ),
+            (
+                bounds(0., 100., 20., 20.),
+                Placement::Top,
+                Some(px(8.)),
+                point(px(4.), px(68.)),
+            ),
+        ] {
+            let output = measured.clone();
+            let request = TooltipRequest::new(trigger, move |_, cx| {
+                cx.new(|_| Content(output.clone())).into()
+            })
+            .with_placement(placement)
+            .with_show_delay(Duration::ZERO);
+            let request = match offset {
+                Some(offset) => request.with_offset(offset),
+                None => request,
+            };
+            measured.set(None);
+            cx.update(|window, cx| {
+                overlay.update(cx, |overlay, cx| overlay.request_show(request, window, cx));
+                window.draw(cx).clear(cx);
+            });
+            assert_eq!(
+                measured.get(),
+                Some(Bounds::new(expected, size(px(40.), px(24.))))
+            );
+        }
     }
 
     #[gpui::test]
@@ -383,110 +535,42 @@ mod tests {
         cx.update(|_, cx| assert!(state.read(cx).content.is_none()));
     }
 
-    /// (den) A trigger with a tooltip, as components wire it, that the test
-    /// can take away while the mouse is on it.
-    struct Bar {
-        overlay: gpui::Entity<TooltipOverlay>,
-        trigger: bool,
-    }
-
-    impl Render for Bar {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            let overlay = self.overlay.clone();
-            div()
-                .size_full()
-                .when(self.trigger, |this| {
-                    this.child(div().id("close").size(px(20.)).on_hover(
-                        move |hovered, window, cx| {
-                            overlay.update(cx, |overlay, cx| {
-                                if *hovered {
-                                    let request =
-                                        TooltipRequest::new(bounds(0., 0., 20., 20.), |_, cx| {
-                                            cx.new(|_| gpui::Empty).into()
-                                        });
-                                    overlay.request_show(request, window, cx);
-                                } else {
-                                    overlay.request_hide(window, cx);
-                                }
-                            })
-                        },
-                    ))
-                })
-                .child(self.overlay.clone())
-        }
-    }
-
-    fn bar(cx: &mut gpui::TestAppContext) -> (gpui::Entity<Bar>, &mut gpui::VisualTestContext) {
-        let overlay = cx.update(|cx| cx.new(|_| TooltipOverlay::new()));
-        cx.add_window_view(|_, _| Bar {
-            overlay,
-            trigger: true,
-        })
-    }
-
-    fn shown(bar: &gpui::Entity<Bar>, cx: &mut gpui::VisualTestContext) -> bool {
-        cx.update(|_, cx| bar.read(cx).overlay.read(cx).content.is_some())
-    }
-
-    fn take_trigger_away(bar: &gpui::Entity<Bar>, cx: &mut gpui::VisualTestContext) {
-        cx.update(|_, cx| {
-            bar.update(cx, |bar, cx| {
-                bar.trigger = false;
-                cx.notify();
-            })
+    #[gpui::test]
+    fn show_delay_follows_defaults_and_request_override(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            TooltipDefaults::new()
+                .with_show_delay(Duration::from_millis(100))
+                .install(cx)
         });
-        cx.run_until_parked();
-    }
+        // The delayed show updates the overlay in the window it was drawn in.
+        let (state, cx) = cx.add_window_view(|_, _| TooltipOverlay::new());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let request = || {
+            TooltipRequest::new(bounds(0., 0., 20., 20.), |_, cx| {
+                cx.new(|_| gpui::Empty).into()
+            })
+        };
 
-    /// (den) A trigger gone from under the mouse never says it was left: its
-    /// tooltip goes once the mouse moves off it, or with a key (below).
-    #[gpui::test]
-    fn tooltip_of_a_trigger_gone_goes_with_the_mouse(cx: &mut gpui::TestAppContext) {
-        let none = gpui::Modifiers::default();
-        let (bar, cx) = bar(cx);
+        cx.update(|window, cx| {
+            state.update(cx, |tooltip, cx| {
+                tooltip.request_show(request(), window, cx)
+            });
+        });
+        cx.executor().advance_clock(Duration::from_millis(99));
         cx.run_until_parked();
-        cx.simulate_mouse_move(point(px(10.), px(10.)), None, none);
-        cx.executor().advance_clock(SHOW_DELAY);
+        cx.update(|_, cx| assert!(state.read(cx).content.is_none()));
+        cx.executor().advance_clock(Duration::from_millis(1));
         cx.run_until_parked();
-        assert!(shown(&bar, cx));
-        take_trigger_away(&bar, cx);
-        cx.simulate_mouse_move(point(px(12.), px(12.)), None, none);
-        cx.run_until_parked();
-        assert!(shown(&bar, cx), "still on where the trigger was");
-        cx.simulate_mouse_move(point(px(100.), px(100.)), None, none);
-        cx.executor().advance_clock(GRACE_PERIOD);
-        cx.run_until_parked();
-        assert!(!shown(&bar, cx));
-    }
+        cx.update(|_, cx| assert!(state.read(cx).content.is_some()));
 
-    #[gpui::test]
-    fn tooltip_of_a_trigger_gone_goes_with_a_key(cx: &mut gpui::TestAppContext) {
-        let (bar, cx) = bar(cx);
-        cx.run_until_parked();
-        cx.simulate_mouse_move(point(px(10.), px(10.)), None, gpui::Modifiers::default());
-        cx.executor().advance_clock(SHOW_DELAY);
-        cx.run_until_parked();
-        assert!(shown(&bar, cx));
-        take_trigger_away(&bar, cx);
-        cx.simulate_keystrokes("escape");
-        cx.run_until_parked();
-        assert!(!shown(&bar, cx));
-    }
-
-    /// (den) Taken away before its delay is up, with the mouse gone from where
-    /// it was, it never shows.
-    #[gpui::test]
-    fn tooltip_waiting_for_a_trigger_gone_never_shows(cx: &mut gpui::TestAppContext) {
-        let none = gpui::Modifiers::default();
-        let (bar, cx) = bar(cx);
-        cx.run_until_parked();
-        cx.simulate_mouse_move(point(px(10.), px(10.)), None, none);
-        cx.run_until_parked();
-        take_trigger_away(&bar, cx);
-        cx.simulate_mouse_move(point(px(100.), px(100.)), None, none);
-        cx.executor().advance_clock(SHOW_DELAY);
-        cx.run_until_parked();
-        assert!(!shown(&bar, cx));
+        cx.update(|_, cx| state.update(cx, |tooltip, cx| tooltip.hide(cx)));
+        cx.update(|window, cx| {
+            state.update(cx, |tooltip, cx| {
+                tooltip.request_show(request().with_show_delay(Duration::ZERO), window, cx);
+                assert!(tooltip.content.is_some());
+                assert!(tooltip.show_task.is_none());
+            });
+        });
     }
 
     #[test]

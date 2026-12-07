@@ -399,6 +399,31 @@ impl Workspace {
         Some((self.client.clone()?, self.root.clone(), tab.path.clone()))
     }
 
+    /// Starts the active file's language server and opens the file in the
+    /// background so the first completion or hover doesn't wait on cold start.
+    pub(super) fn warm_lsp(&mut self, cx: &mut Context<Self>) {
+        let Some(tab) = self.active.map(|ix| &self.tabs[ix]) else {
+            return;
+        };
+        if !matches!(tab.content, Content::Ready) || tab.diff.is_some() || tab.image.is_some() || tab.has_no_file() {
+            return;
+        }
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        if self.lsp.warmed.as_deref() == Some(tab.path.as_path()) {
+            return;
+        }
+        let path = tab.path.clone();
+        self.lsp.warmed = Some(path.clone());
+        let text = tab.editor.read(cx).text().to_string();
+        let request = Request::Lsp { root: self.root.clone(), path, text, line: 0, column: 0, op: LspOp::Warm };
+        cx.spawn(async move |_, _| {
+            let _ = client.request(request).await;
+        })
+        .detach();
+    }
+
     /// Keep failures on the tab that made the request, even if focus moved
     /// while the server was answering. Saving doesn't clear this status.
     pub fn report_lsp(&mut self, editor: &Entity<EditorState>, response: &anyhow::Result<Response>, cx: &mut Context<Self>) {

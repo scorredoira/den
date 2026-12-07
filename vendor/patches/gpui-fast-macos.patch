@@ -1,0 +1,164 @@
+diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /Users/santi/.gemini/antigravity-cli/brain/6c0301ce-a4d0-4337-92af-a845b0bf5ea0/scratch/gpui-check/gpui-fast-macos-0.1.20/src/events.rs vendor/gpui-fast-macos/src/events.rs
+--- a/src/events.rs	2006-07-24 03:21:28
++++ b/src/events.rs	2026-12-07 10:20:12
+@@ -352,6 +352,13 @@
+     };
+     let mut key_char = None;
+     let first_char = characters.chars().next().map(|ch| u32::from(ch as u16));
++    // (den) Some keyboards send their function keys as U+0010
++    // (NSFunctionKey's "look at the key code"): named by their key code,
++    // or the key had no name and its U+0010 (Ctrl-P) went to the input.
++    let first_char = match first_char {
++        Some(0x10) => function_key(native_event.keyCode()).or(first_char),
++        other => other,
++    };
+     let modifiers = native_event.modifierFlags();
+ 
+     let control = modifiers.contains(NSEventModifierFlags::Control);
+@@ -499,6 +506,33 @@
+         key,
+         key_char,
+     }
++}
++
++/// (den) The NSF*FunctionKey of a function key's virtual key code (`kVK_F1`…).
++fn function_key(code: u16) -> Option<u32> {
++    Some(match code {
++        122 => NSF1FunctionKey,
++        120 => NSF2FunctionKey,
++        99 => NSF3FunctionKey,
++        118 => NSF4FunctionKey,
++        96 => NSF5FunctionKey,
++        97 => NSF6FunctionKey,
++        98 => NSF7FunctionKey,
++        100 => NSF8FunctionKey,
++        101 => NSF9FunctionKey,
++        109 => NSF10FunctionKey,
++        103 => NSF11FunctionKey,
++        111 => NSF12FunctionKey,
++        105 => NSF13FunctionKey,
++        107 => NSF14FunctionKey,
++        113 => NSF15FunctionKey,
++        106 => NSF16FunctionKey,
++        64 => NSF17FunctionKey,
++        79 => NSF18FunctionKey,
++        80 => NSF19FunctionKey,
++        90 => NSF20FunctionKey,
++        _ => return None,
++    })
+ }
+ 
+ fn always_use_command_layout() -> bool {
+diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /Users/santi/.gemini/antigravity-cli/brain/6c0301ce-a4d0-4337-92af-a845b0bf5ea0/scratch/gpui-check/gpui-fast-macos-0.1.20/src/window.rs vendor/gpui-fast-macos/src/window.rs
+--- a/src/window.rs	2006-07-24 03:21:28
++++ b/src/window.rs	2026-12-07 10:20:12
+@@ -685,7 +685,8 @@
+     close_callback: Option<Box<dyn FnOnce()>>,
+     appearance_changed_callback: Option<Box<dyn FnMut()>>,
+     input_handler: Option<PlatformInputHandler>,
+-    last_key_equivalent: Option<KeyDownEvent>,
++    // (den) Keep the native timestamp so a later press isn't a duplicate.
++    last_key_equivalent: Option<(KeyDownEvent, f64)>,
+     last_left_mouse_down_event: Option<Retained<AnyObject>>,
+     synthetic_drag_counter: usize,
+     traffic_light_position: Option<Point<Pixels>>,
+@@ -2937,6 +2938,26 @@
+     }
+ }
+ 
++// (den) AppKit can deliver one press as both performKeyEquivalent: and
++// keyDown:. A handled equivalent has no keyDown:, so its saved value can
++// outlive the press. Only suppress the same native event, not the next press
++// of the same keys (including another auto-repeat).
++fn duplicate_key_down(
++    last_equivalent: &mut Option<(KeyDownEvent, f64)>,
++    event: &KeyDownEvent,
++    timestamp: f64,
++    key_equivalent: bool,
++) -> bool {
++    if key_equivalent {
++        *last_equivalent = Some((event.clone(), timestamp));
++        false
++    } else {
++        last_equivalent
++            .take()
++            .is_some_and(|(last, last_timestamp)| last == *event && last_timestamp == timestamp)
++    }
++}
++
+ extern "C" fn handle_key_event(
+     this: &AnyObject,
+     native_event: *mut AnyObject,
+@@ -2969,9 +2990,13 @@
+             // If that event isn't handled, it will then dispatch a "key down" event. GPUI
+             // makes no distinction between these two types of events, so we need to ignore
+             // the "key down" event if we've already just processed its "key equivalent" version.
+-            if key_equivalent {
+-                lock.last_key_equivalent = Some(key_down_event.clone());
+-            } else if lock.last_key_equivalent.take().as_ref() == Some(&key_down_event) {
++            let timestamp: f64 = unsafe { msg_send![native_event, timestamp] };
++            if duplicate_key_down(
++                &mut lock.last_key_equivalent,
++                &key_down_event,
++                timestamp,
++                key_equivalent,
++            ) {
+                 return Bool::NO;
+             }
+ 
+@@ -3012,12 +3037,19 @@
+                 })
+                 .unwrap_or(false);
+ 
++            // (den) A function key sent as U+0010 (see `parse_keystroke`): the
++            // input context takes it and never gives it back.
++            let sent_as_u10 = unsafe {
++                let characters: *mut AnyObject = msg_send![native_event, charactersIgnoringModifiers];
++                characters.to_str().starts_with('\u{10}')
++            };
+             if is_composing
+                 || is_ime_printable_key
+                 || (key_down_event.keystroke.key_char.is_none()
+                     && !key_down_event.keystroke.modifiers.control
+                     && !key_down_event.keystroke.modifiers.function
+-                    && !key_down_event.keystroke.modifiers.platform)
++                    && !key_down_event.keystroke.modifiers.platform
++                    && !sent_as_u10)
+             {
+                 {
+                     let mut lock = window_state.as_ref().lock();
+@@ -4367,6 +4399,34 @@
+ #[cfg(test)]
+ mod tests {
+     use super::*;
++
++    // (den) No AppKit window needed: exercise both native delivery paths.
++    #[test]
++    fn key_equivalents_only_suppress_the_same_native_press() {
++        for keys in ["shift-f12", "ctrl-f12", "cmd-j"] {
++            for is_held in [false, true] {
++                let event = KeyDownEvent {
++                    keystroke: Keystroke::parse(keys).unwrap(),
++                    is_held,
++                    prefer_character_input: false,
++                };
++                let mut last = None;
++                assert!(!duplicate_key_down(&mut last, &event, 1., true));
++                assert!(duplicate_key_down(&mut last, &event, 1., false));
++                assert!(last.is_none());
++
++                // A handled equivalent has no matching keyDown. The next
++                // physical press (or repeat) must still reach the shortcut.
++                assert!(!duplicate_key_down(&mut last, &event, 2., true));
++                assert!(
++                    !duplicate_key_down(&mut last, &event, 3., false),
++                    "{keys}, held={is_held}"
++                );
++                assert!(last.is_none());
++                assert!(!duplicate_key_down(&mut last, &event, 4., false));
++            }
++        }
++    }
+ 
+     #[test]
+     fn display_id_for_screen_handles_missing_metadata() {

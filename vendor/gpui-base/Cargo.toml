@@ -12,7 +12,7 @@
 [package]
 edition = "2024"
 name = "gpui-base"
-version = "0.7.0"
+version = "0.12.0"
 build = false
 exclude = ["examples/"]
 publish = true
@@ -37,14 +37,20 @@ resolver = "2"
 
 [features]
 decimal = ["dep:rust_decimal"]
+default = ["gpui-pre"]
+gpui-fast = ["dep:gpui-fast"]
+gpui-pre = ["dep:gpui"]
 inspector = [
     "gpui_macros/inspector",
-    "gpui/inspector",
+    "gpui?/inspector",
+    "gpui-fast?/inspector",
 ]
-test-support = ["gpui/test-support"]
+test-support = [
+    "gpui?/test-support",
+    "gpui-fast?/test-support",
+    "dep:image",
+]
 
-# (den) The [[test]] and [[bench]] entries are dropped, and aho-corasick
-# (search matches with regex instead).
 [lib]
 name = "gpui_base"
 path = "src/lib.rs"
@@ -53,9 +59,6 @@ doctest = false
 [dependencies.anyhow]
 version = "1"
 
-[dependencies.chrono]
-version = "0.4.38"
-
 [dependencies.data-url]
 version = "0.3"
 
@@ -63,22 +66,37 @@ version = "0.3"
 version = "0.3"
 
 [dependencies.gpui]
-version = "=0.3.7"
+version = "=0.3.15"
+optional = true
 package = "gpui-pre"
 
+[dependencies.gpui-fast]
+version = "0.1.20"
+features = ["windows-manifest-provided-by-host"]
+optional = true
+package = "gpui-fast"
+
 [dependencies.gpui_macros]
-version = "=0.3.7"
+version = "=0.3.15"
 package = "gpui-pre-macros"
 
 [dependencies.html5ever]
 version = "0.27"
+
+[dependencies.image]
+version = "0.25"
+optional = true
+default-features = false
 
 [dependencies.instant]
 version = "0.1"
 features = ["wasm-bindgen"]
 
 [dependencies.itertools]
-version = "0.13.0"
+version = "0.14.0"
+
+[dependencies.jiff]
+version = "1.0"
 
 [dependencies.lsp-types]
 version = "0.97.0"
@@ -123,11 +141,20 @@ version = "1"
 version = "1"
 
 [dependencies.sum-tree]
-version = "=0.3.7"
+version = "=0.3.15"
 package = "gpui-pre-sum-tree"
+
+[dependencies.sys-locale]
+version = "0.3"
 
 [dependencies.tracing]
 version = "0.1.41"
+
+[dependencies.unicode-bidi]
+version = "0.3.18"
+
+[dependencies.unicode-linebreak]
+version = "0.1.5"
 
 [dependencies.unicode-segmentation]
 version = "1.12.0"
@@ -136,32 +163,59 @@ version = "1.12.0"
 version = "1"
 
 [dev-dependencies.criterion]
-version = "0.5"
+version = "0.8"
 
 [dev-dependencies.gpui]
-version = "=0.3.7"
+version = "=0.3.15"
 features = [
     "test-support",
     "bench-support",
 ]
 package = "gpui-pre"
 
-[dev-dependencies.gpui_platform]
-version = "=0.3.7"
+[dev-dependencies.gpui-fast]
+version = "0.1.20"
+features = [
+    "windows-manifest-provided-by-host",
+    "test-support",
+    "bench-support",
+]
+package = "gpui-fast"
+
+[dev-dependencies.gpui-fast-platform]
+version = "0.1.20"
 features = [
     "font-kit",
-    "x11",
     "wayland",
     "runtime_shaders",
     "bench-support",
+    "multithreaded",
+    "x11",
 ]
+default-features = false
+package = "gpui-fast-platform"
+
+[dev-dependencies.gpui_platform]
+version = "=0.3.15"
+features = [
+    "font-kit",
+    "wayland",
+    "runtime_shaders",
+    "bench-support",
+    "multithreaded",
+    "x11",
+]
+default-features = false
 package = "gpui-pre-platform"
+
+[dev-dependencies.image]
+version = "0.25"
 
 [dev-dependencies.indoc]
 version = "2"
 
 [dev-dependencies.reqwest_client]
-version = "=0.3.7"
+version = "=0.3.15"
 package = "gpui-pre-reqwest-client"
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies.smol]
@@ -169,6 +223,10 @@ version = "2"
 
 [target.'cfg(target_family = "wasm")'.dependencies.async-channel]
 version = "2.3.1"
+
+[target.'cfg(target_family = "wasm")'.dependencies.jiff]
+version = "1.0"
+features = ["js"]
 
 [target.'cfg(target_os = "linux")'.dependencies.ashpd]
 version = "0.13"
@@ -201,7 +259,7 @@ features = [
 version = "0.6.2"
 
 [target.'cfg(target_os = "windows")'.dependencies.windows]
-version = "0.58.0"
+version = "0.62"
 features = [
     "Wdk",
     "Wdk_System",
@@ -220,6 +278,7 @@ manual_is_multiple_of = "allow"
 map_entry = "allow"
 module_inception = "allow"
 non_canonical_partial_ord_impl = "allow"
+redundant_clone = "deny"
 reversed_empty_ranges = "allow"
 single_range_in_vec_init = "allow"
 todo = "deny"

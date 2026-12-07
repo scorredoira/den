@@ -1,25 +1,73 @@
-use std::rc::Rc;
+use std::{ops::Range, rc::Rc};
 
 use gpui::{
-    Action, AnyElement, App, AppContext, Context, DismissEvent, Empty, Entity, EventEmitter,
-    Half as _, HighlightStyle, Hsla, InteractiveElement as _, IntoElement, ParentElement, Pixels, Point,
-    Render, RenderOnce, SharedString, Styled, StyledText, Subscription, WeakEntity, Window,
-    deferred, div, prelude::FluentBuilder, px, relative,
+    Action, AnyElement, App, AppContext, AvailableSpace, Bounds, Context, DismissEvent, Element,
+    ElementId, Empty, Entity, EventEmitter, HighlightStyle, Hsla, InteractiveElement as _,
+    IntoElement, LayoutId, MouseDownEvent, ParentElement, Pixels, Point, Position, Render,
+    RenderOnce, SharedString, StatefulInteractiveElement as _, Style, Styled, StyledText,
+    Subscription, WeakEntity, Window, deferred, div, prelude::FluentBuilder, px, rgb, white,
 };
-use gpui_base::input::RopeExt as _;
+use gpui_base::input::{CompletionHighlighter, RopeExt as _};
 use lsp_types::{CompletionItem, CompletionItemKind};
 
-const MAX_MENU_HEIGHT: Pixels = px(240.);
+const MAX_VISIBLE_ROWS: usize = 12;
+const DEFAULT_MENU_WIDTH: Pixels = px(420.);
+const DOC_MAX_WIDTH: Pixels = px(360.);
 const POPOVER_GAP: Pixels = px(4.);
+const SNAP_TO_EDGE: Pixels = px(8.);
+const ROW_PAD_X: Pixels = px(6.);
+const ICON_SIZE: Pixels = px(14.);
+const ICON_GAP: Pixels = px(6.);
+
+/// Drop ranges a custom highlighter cannot safely paint, then order the rest.
+///
+/// A range past the label, or one that begins or ends inside a character,
+/// would split a glyph. Empty ranges paint nothing, so they go too. What
+/// remains is sorted and merged: GPUI builds text runs assuming highlights
+/// are ordered and do not overlap, and an overlap makes the run longer than
+/// the label.
+#[allow(dead_code)]
+fn retained_highlight_ranges(
+    label: &str,
+    ranges: impl IntoIterator<Item = Range<usize>>,
+) -> Vec<Range<usize>> {
+    let mut ranges: Vec<Range<usize>> = ranges
+        .into_iter()
+        .filter(|range| {
+            range.start < range.end
+                && range.end <= label.len()
+                && label.is_char_boundary(range.start)
+                && label.is_char_boundary(range.end)
+        })
+        .collect();
+    ranges.sort_by_key(|range| range.start);
+
+    let mut merged: Vec<Range<usize>> = Vec::new();
+    for range in ranges {
+        if let Some(last) = merged.last_mut() {
+            if range.start <= last.end {
+                last.end = last.end.max(range.end);
+                continue;
+            }
+        }
+        merged.push(range);
+    }
+    merged
+}
 
 use crate::{
     ActiveTheme, Icon, IndexPath, Selectable, actions, h_flex,
     input::{
         self, EditorState,
-        popovers::{editor_popover, render_markdown},
+        popovers::{render_markdown, vscode_popover},
     },
     list::{List, ListDelegate, ListEvent, ListState},
 };
+
+/// (den) Row height matching the editor's line height and VS Code's 22 px default.
+fn row_height(cx: &App) -> Pixels {
+    (cx.theme().mono_font_size * 1.65).round().max(px(22.))
+}
 
 struct ContextMenuDelegate {
     query: SharedString,
@@ -30,6 +78,8 @@ struct ContextMenuDelegate {
     editor: WeakEntity<EditorState>,
     items: Vec<Rc<CompletionItem>>,
     selected_ix: usize,
+    #[allow(dead_code)]
+    highlight: Rc<CompletionHighlighter>,
     /// (den) Items already asked for their detail and documentation.
     resolved: std::collections::HashSet<usize>,
 }
@@ -65,7 +115,11 @@ impl ContextMenuDelegate {
             };
             let _ = list.update(cx, |list, cx| {
                 let delegate = list.delegate_mut();
-                if delegate.items.get(ix).is_some_and(|current| Rc::ptr_eq(current, &item)) {
+                if delegate
+                    .items
+                    .get(ix)
+                    .is_some_and(|current| Rc::ptr_eq(current, &item))
+                {
                     delegate.items[ix] = Rc::new(resolved);
                 }
                 cx.notify();
@@ -86,23 +140,27 @@ struct CompletionMenuItem {
     item: Rc<CompletionItem>,
     children: Vec<AnyElement>,
     selected: bool,
-    highlight_prefix: SharedString,
+    query: SharedString,
+    #[allow(dead_code)]
+    highlight: Rc<CompletionHighlighter>,
 }
 
 impl CompletionMenuItem {
-    fn new(ix: usize, item: Rc<CompletionItem>) -> Self {
+    fn new(
+        ix: usize,
+        item: Rc<CompletionItem>,
+        query: SharedString,
+        #[allow(dead_code)]
+    highlight: Rc<CompletionHighlighter>,
+    ) -> Self {
         Self {
             ix,
             item,
             children: vec![],
             selected: false,
-            highlight_prefix: "".into(),
+            query,
+            highlight,
         }
-    }
-
-    fn highlight_prefix(mut self, s: impl Into<SharedString>) -> Self {
-        self.highlight_prefix = s.into();
-        self
     }
 }
 impl Selectable for CompletionMenuItem {
@@ -124,53 +182,85 @@ impl ParentElement for CompletionMenuItem {
 impl RenderOnce for CompletionMenuItem {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let item = self.item;
+        let dark = cx.theme().mode.is_dark();
+        let font_size = cx.theme().mono_font_size;
+        let row_h = row_height(cx);
 
         let deprecated = item.deprecated.unwrap_or(false);
-        // (den) The letters of the label that match what's typed, as VS Code.
+        // (den) VS Code Modern suggest widget palette (light & dark).
+        let (selected_bg, hover_bg, match_color, detail_color) = if dark {
+            let match_c: Hsla = rgb(0x2aaaff).into();
+            (rgb(0x04395e), rgb(0x2a2d2e), match_c, white().opacity(0.75))
+        } else {
+            let match_c: Hsla = if self.selected {
+                rgb(0xbbe7ff).into()
+            } else {
+                rgb(0x0066bf).into()
+            };
+            (rgb(0x0060c0), rgb(0xe8e8e8), match_c, white().opacity(0.85))
+        };
         let highlight = HighlightStyle {
-            color: Some(cx.theme().blue),
+            color: Some(match_color),
             font_weight: Some(gpui::FontWeight::BOLD),
             ..Default::default()
         };
-        let highlights = matched(&item.label, &self.highlight_prefix)
+        let highlights = matched(&item.label, &self.query)
             .into_iter()
             .map(|range| (range, highlight))
             .collect::<Vec<_>>();
         let (icon, color) = kind_icon(item.kind, cx);
+        let icon_color = if self.selected && !dark {
+            white()
+        } else {
+            color
+        };
 
         h_flex()
             .id(self.ix)
-            .gap_2()
-            .p_1()
-            .text_xs()
-            .line_height(relative(1.))
-            .rounded(cx.theme().radius.half())
-            .when(item.deprecated.unwrap_or(false), |this| this.line_through())
-            .hover(|this| this.bg(cx.theme().accent.opacity(0.8)))
-            .when(self.selected, |this| {
-                this.bg(cx.theme().tokens.accent)
-                    .text_color(cx.theme().accent_foreground)
+            .w_full()
+            .h(row_h)
+            .px(ROW_PAD_X)
+            .gap(ICON_GAP)
+            .items_center()
+            .font_family(cx.theme().mono_font_family.clone())
+            .text_size(font_size)
+            .line_height(row_h)
+            .when(deprecated, |this| this.line_through())
+            .when(!self.selected, |this| {
+                this.hover(move |this| this.bg(hover_bg))
             })
-            .child(Icon::default().path(icon).size_3p5().flex_none().text_color(color))
+            .when(self.selected, |this| {
+                this.bg(selected_bg).text_color(white())
+            })
+            .child(
+                Icon::default()
+                    .path(icon)
+                    .size(ICON_SIZE)
+                    .flex_none()
+                    .text_color(icon_color),
+            )
             .child(
                 div()
                     .flex_none()
                     .child(StyledText::new(item.label.clone()).with_highlights(highlights)),
             )
             // (den) The detail only on the selected one, at the right, as VS Code.
-            .when_some(item.detail.clone().filter(|_| self.selected), |this, detail| {
-                this.child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .pl_4()
-                        .truncate()
-                        .text_right()
-                        .opacity(0.7)
-                        .when(deprecated, |this| this.line_through())
-                        .child(detail),
-                )
-            })
+            .when_some(
+                item.detail.clone().filter(|_| self.selected),
+                |this, detail| {
+                    this.child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .pl_4()
+                            .truncate()
+                            .text_right()
+                            .text_color(detail_color)
+                            .when(deprecated, |this| this.line_through())
+                            .child(detail),
+                    )
+                },
+            )
             .children(self.children)
     }
 }
@@ -184,7 +274,10 @@ fn matched(label: &str, query: &str) -> Vec<std::ops::Range<usize>> {
     if label.to_lowercase().starts_with(&query.to_lowercase()) {
         // As many characters as the query has: lowercase may change byte
         // lengths (`İ`), so the query's length in bytes may end mid-character.
-        let end = label.char_indices().nth(query.chars().count()).map_or(label.len(), |(ix, _)| ix);
+        let end = label
+            .char_indices()
+            .nth(query.chars().count())
+            .map_or(label.len(), |(ix, _)| ix);
         return vec![0..end];
     }
     let mut ranges: Vec<std::ops::Range<usize>> = Vec::new();
@@ -206,24 +299,38 @@ fn matched(label: &str, query: &str) -> Vec<std::ops::Range<usize>> {
 /// (den) The icon and color of a `CompletionItemKind`, after VS Code's.
 fn kind_icon(kind: Option<CompletionItemKind>, cx: &App) -> (&'static str, Hsla) {
     let theme = cx.theme();
+    let dark = theme.mode.is_dark();
+    let purple: Hsla = if dark { rgb(0xb180d7) } else { rgb(0x652d90) }.into();
+    let blue: Hsla = if dark { rgb(0x75beff) } else { rgb(0x007acc) }.into();
+    let orange: Hsla = if dark { rgb(0xee9d28) } else { rgb(0xd67e00) }.into();
     match kind {
-        Some(CompletionItemKind::METHOD | CompletionItemKind::FUNCTION | CompletionItemKind::CONSTRUCTOR) => {
-            ("icons/box.svg", theme.magenta)
+        Some(
+            CompletionItemKind::METHOD
+            | CompletionItemKind::FUNCTION
+            | CompletionItemKind::CONSTRUCTOR,
+        ) => ("icons/box.svg", purple),
+        Some(CompletionItemKind::FIELD | CompletionItemKind::PROPERTY) => ("icons/tag.svg", blue),
+        Some(
+            CompletionItemKind::VARIABLE
+            | CompletionItemKind::VALUE
+            | CompletionItemKind::REFERENCE,
+        ) => ("icons/variable.svg", blue),
+        Some(CompletionItemKind::CONSTANT) => ("icons/pi.svg", blue),
+        Some(CompletionItemKind::CLASS | CompletionItemKind::STRUCT) => ("icons/shapes.svg", orange),
+        Some(CompletionItemKind::INTERFACE | CompletionItemKind::TYPE_PARAMETER) => {
+            ("icons/type.svg", blue)
         }
-        Some(CompletionItemKind::FIELD | CompletionItemKind::PROPERTY) => ("icons/tag.svg", theme.blue),
-        Some(CompletionItemKind::VARIABLE | CompletionItemKind::VALUE | CompletionItemKind::REFERENCE) => {
-            ("icons/variable.svg", theme.blue)
+        Some(CompletionItemKind::ENUM | CompletionItemKind::ENUM_MEMBER) => {
+            ("icons/list.svg", orange)
         }
-        Some(CompletionItemKind::CONSTANT) => ("icons/pi.svg", theme.blue),
-        Some(CompletionItemKind::CLASS | CompletionItemKind::STRUCT) => ("icons/shapes.svg", theme.yellow),
-        Some(CompletionItemKind::INTERFACE | CompletionItemKind::TYPE_PARAMETER) => ("icons/type.svg", theme.cyan),
-        Some(CompletionItemKind::ENUM | CompletionItemKind::ENUM_MEMBER) => ("icons/list.svg", theme.yellow),
         Some(CompletionItemKind::MODULE) => ("icons/package.svg", theme.muted_foreground),
-        Some(CompletionItemKind::KEYWORD | CompletionItemKind::OPERATOR) => ("icons/key.svg", theme.muted_foreground),
+        Some(CompletionItemKind::KEYWORD | CompletionItemKind::OPERATOR) => {
+            ("icons/key.svg", theme.muted_foreground)
+        }
         Some(CompletionItemKind::SNIPPET) => ("icons/code.svg", theme.muted_foreground),
         Some(CompletionItemKind::FILE) => ("icons/file.svg", theme.muted_foreground),
         Some(CompletionItemKind::FOLDER) => ("icons/folder.svg", theme.muted_foreground),
-        Some(CompletionItemKind::EVENT) => ("icons/zap.svg", theme.yellow),
+        Some(CompletionItemKind::EVENT) => ("icons/zap.svg", orange),
         _ => ("icons/type.svg", theme.muted_foreground),
     }
 }
@@ -244,7 +351,12 @@ impl ListDelegate for ContextMenuDelegate {
         _: &mut Context<ListState<Self>>,
     ) -> Option<Self::Item> {
         let item = self.items.get(ix.row)?;
-        Some(CompletionMenuItem::new(ix.row, item.clone()).highlight_prefix(self.query.clone()))
+        Some(CompletionMenuItem::new(
+            ix.row,
+            item.clone(),
+            self.query.clone(),
+            self.highlight.clone(),
+        ))
     }
 
     fn set_selected_index(
@@ -305,6 +417,7 @@ impl CompletionMenu {
                 editor: editor.downgrade(),
                 items: vec![],
                 selected_ix: 0,
+                highlight: Rc::new(gpui_base::input::highlight_prefix),
                 resolved: Default::default(),
             };
 
@@ -315,7 +428,7 @@ impl CompletionMenu {
                     cx.subscribe(&list, |this: &mut Self, _, ev: &ListEvent, cx| {
                         match ev {
                             ListEvent::Confirm(_) => {
-                                this.hide(cx);
+                                this.dismiss(cx);
                             }
                             _ => {}
                         }
@@ -348,7 +461,7 @@ impl CompletionMenu {
         })
         .detach();
 
-        self.hide(cx);
+        self.dismiss(cx);
     }
 
     pub(crate) fn handle_action(
@@ -385,7 +498,7 @@ impl CompletionMenu {
     }
 
     fn on_action_escape(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.hide(cx);
+        self.dismiss(cx);
     }
 
     fn on_action_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -400,16 +513,21 @@ impl CompletionMenu {
         });
     }
 
-    /// Hide the completion menu and reset the trigger start offset.
+    /// Synchronize a hidden editor menu without dismissing a newer response.
     pub(crate) fn hide(&mut self, cx: &mut Context<Self>) {
         self.open = false;
         self.trigger_start_offset = None;
+        cx.notify();
+    }
+
+    /// Dismiss the menu in response to a user action.
+    fn dismiss(&mut self, cx: &mut Context<Self>) {
+        self.hide(cx);
         let editor = self.editor.clone();
         cx.spawn(async move |_, cx| {
             let _ = editor.update(cx, |editor, cx| editor.dismiss_completion_overlay(cx));
         })
         .detach();
-        cx.notify();
     }
 
     /// Sets the trigger start offset if it is not already set.
@@ -465,93 +583,327 @@ impl CompletionMenu {
         cx.notify();
     }
 
-    fn origin(&self, cx: &App) -> Option<Point<Pixels>> {
-        let editor = self.editor.upgrade()?;
+    /// Replace the label highlighter and repaint an open menu.
+    pub(crate) fn set_highlight(
+        &mut self,
+        #[allow(dead_code)]
+    highlight: Rc<CompletionHighlighter>,
+        cx: &mut Context<Self>,
+    ) {
+        self.list.update(cx, |list, cx| {
+            if Rc::ptr_eq(&list.delegate().highlight, &highlight) {
+                return;
+            }
+            list.delegate_mut().highlight = highlight;
+            cx.notify();
+        });
+    }
+    /// (den) Window-coordinate bounds of the word start being completed, read
+    /// inside deferred prepaint (after `InputElement::prepaint`) so the first
+    /// frame after typing `.` already has the exact new caret position.
+    fn anchor_bounds(
+        editor: &Entity<EditorState>,
+        offset: usize,
+        query_len: usize,
+        cx: &App,
+    ) -> Option<Bounds<Pixels>> {
         let editor = editor.read(cx);
-        let Some((cursor_bounds, line_height)) = editor.cursor_layout() else {
-            return None;
+        let word_start = offset.saturating_sub(query_len);
+        if let Some(bounds) = editor.range_to_bounds(&(word_start..word_start)) {
+            return Some(bounds);
+        }
+        let (cursor_bounds, line_height) = editor.cursor_layout()?;
+        // `cursor_bounds.origin.x` already includes horizontal scroll; `y` does not.
+        let origin = Point::new(
+            cursor_bounds.origin.x,
+            cursor_bounds.origin.y + editor.scroll_offset().y,
+        );
+        Some(Bounds::new(origin, gpui::size(px(0.), line_height)))
+    }
+}
+
+/// (den) Deferred element that lays out and positions the completion menu and
+/// its documentation panel in `prepaint`, after `InputElement::prepaint` has
+/// updated the editor's `last_layout`. Eliminates the 1-frame jump on `.` and
+/// keeps the menu fixed in place when resolved documentation appears.
+struct AnchoredCompletion {
+    menu: WeakEntity<CompletionMenu>,
+    editor: Entity<EditorState>,
+    list: Entity<ListState<ContextMenuDelegate>>,
+    offset: usize,
+    query_len: usize,
+    items_len: usize,
+    documentation: Option<lsp_types::Documentation>,
+}
+
+struct AnchoredCompletionPrepaint {
+    menu: Option<(AnyElement, Bounds<Pixels>)>,
+    doc: Option<(AnyElement, Bounds<Pixels>)>,
+}
+
+impl Element for AnchoredCompletion {
+    type RequestLayoutState = ();
+    type PrepaintState = AnchoredCompletionPrepaint;
+
+    fn id(&self) -> Option<ElementId> {
+        Some("completion-menu-anchor".into())
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let style = Style {
+            position: Position::Absolute,
+            ..Default::default()
         };
-        let cursor_origin = cursor_bounds.origin;
+        (window.request_layout(style, [], cx), ())
+    }
 
-        let scroll_origin = editor.scroll_offset();
+    fn prepaint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let Some(anchor) =
+            CompletionMenu::anchor_bounds(&self.editor, self.offset, self.query_len, cx)
+        else {
+            return AnchoredCompletionPrepaint {
+                menu: None,
+                doc: None,
+            };
+        };
 
-        Some(
-            scroll_origin + cursor_origin - editor.input_bounds().origin
-                + Point::new(-px(4.), line_height + px(4.)),
-        )
+        let configured_max = self.editor.read(cx).lsp().completion_menu.max_width;
+        let win = window.bounds().size;
+
+        let menu_width = DEFAULT_MENU_WIDTH
+            .min(configured_max)
+            .min((win.width - SNAP_TO_EDGE * 2.).max(px(160.)));
+        let row_h = row_height(cx);
+        let max_list_h = row_h * MAX_VISIBLE_ROWS as f32;
+        let natural_h = row_h * self.items_len.min(MAX_VISIBLE_ROWS) as f32 + px(2.);
+
+        // Align label text directly under the typed word (border + pad + icon + gap).
+        let label_inset = px(1.) + ROW_PAD_X + ICON_SIZE + ICON_GAP;
+        let max_x = (win.width - menu_width - SNAP_TO_EDGE).max(SNAP_TO_EDGE);
+        let abs_x = (anchor.origin.x - label_inset).clamp(SNAP_TO_EDGE, max_x);
+
+        // Flip above the cursor line when near the bottom of the window, as VS Code.
+        let space_below = (win.height - anchor.bottom() - SNAP_TO_EDGE).max(px(0.));
+        let space_above = (anchor.top() - SNAP_TO_EDGE).max(px(0.));
+        let (abs_y, box_h) = if natural_h <= space_below || space_below >= space_above {
+            let h = natural_h.min(space_below).max(row_h + px(2.));
+            (anchor.bottom() + px(1.), h)
+        } else {
+            let h = natural_h.min(space_above).max(row_h + px(2.));
+            (anchor.top() - h - px(1.), h)
+        };
+        let list_h = (box_h - px(2.)).min(max_list_h).max(row_h);
+
+        let mut menu_el = vscode_popover("completion-menu", cx)
+            .debug_selector(|| "completion-menu".into())
+            .w(menu_width)
+            .h(box_h)
+            .overflow_hidden()
+            .child(List::new(&self.list).size_full().max_h(list_h))
+            .into_any_element();
+        let menu_origin = Point::new(abs_x, abs_y);
+        let menu_size = menu_el.layout_as_root(AvailableSpace::min_size(), window, cx);
+        window.with_absolute_element_offset(menu_origin, |window| {
+            menu_el.prepaint(window, cx);
+        });
+        let menu_bounds = Bounds::new(menu_origin, menu_size);
+
+        // Place docs independently beside the menu (right if room, else left),
+        // so appearing/disappearing docs never shift the menu itself.
+        let right_space = win.width - (abs_x + menu_width + POPOVER_GAP) - SNAP_TO_EDGE;
+        let left_space = abs_x - POPOVER_GAP - SNAP_TO_EDGE;
+        let doc = self.documentation.clone().and_then(|documentation| {
+            let (doc_x, doc_w) = if right_space >= px(200.) {
+                (
+                    abs_x + menu_width + POPOVER_GAP,
+                    DOC_MAX_WIDTH.min(right_space),
+                )
+            } else if left_space >= px(200.) {
+                let w = DOC_MAX_WIDTH.min(left_space);
+                (abs_x - w - POPOVER_GAP, w)
+            } else {
+                return None;
+            };
+            let doc_text = match documentation {
+                lsp_types::Documentation::String(s) => s,
+                lsp_types::Documentation::MarkupContent(mc) => mc.value,
+            };
+            let mut doc_el = vscode_popover("completion-doc", cx)
+                .w(doc_w)
+                .max_h(list_h.max(px(180.)))
+                .overflow_y_scroll()
+                .px_2p5()
+                .py_1p5()
+                .font_family(cx.theme().font_family.clone())
+                .text_size(cx.theme().mono_font_size)
+                .child(render_markdown("doc", doc_text, window, cx))
+                .into_any_element();
+            let doc_origin = Point::new(doc_x, abs_y);
+            let doc_size = doc_el.layout_as_root(AvailableSpace::min_size(), window, cx);
+            window.with_absolute_element_offset(doc_origin, |window| {
+                doc_el.prepaint(window, cx);
+            });
+            Some((doc_el, Bounds::new(doc_origin, doc_size)))
+        });
+
+        AnchoredCompletionPrepaint {
+            menu: Some((menu_el, menu_bounds)),
+            doc,
+        }
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut Self::RequestLayoutState,
+        prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let Some((menu_el, menu_bounds)) = prepaint.menu.as_mut() else {
+            return;
+        };
+        menu_el.paint(window, cx);
+        let doc_bounds = if let Some((doc_el, doc_bounds)) = prepaint.doc.as_mut() {
+            doc_el.paint(window, cx);
+            Some(*doc_bounds)
+        } else {
+            None
+        };
+        let menu_bounds = *menu_bounds;
+        let menu = self.menu.clone();
+        window.on_mouse_event(move |event: &MouseDownEvent, _, _, cx| {
+            let inside = menu_bounds.contains(&event.position)
+                || doc_bounds.is_some_and(|b| b.contains(&event.position));
+            if !inside {
+                let _ = menu.update(cx, |this, cx| this.dismiss(cx));
+            }
+        });
     }
 }
 
 impl Render for CompletionMenu {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.open {
             return Empty.into_any_element();
         }
 
-        if self.list.read(cx).delegate().items.is_empty() {
+        let items_len = self.list.read(cx).delegate().items.len();
+        if items_len == 0 {
             self.open = false;
             return Empty.into_any_element();
         }
 
-        let Some(pos) = self.origin(cx) else {
+        let Some(editor) = self.editor.upgrade() else {
             return Empty.into_any_element();
         };
 
-        let selected_documentation = self
+        let documentation = self
             .list
             .read(cx)
             .delegate()
             .selected_item()
             .and_then(|item| item.documentation.clone());
 
-        let Some(editor) = self.editor.upgrade() else {
-            return Empty.into_any_element();
-        };
-        let configured_max = editor.read(cx).lsp().completion_menu.max_width;
-        let max_width = configured_max.min(window.bounds().size.width - pos.x);
-        let abs_pos = editor.read(cx).input_bounds().origin + pos;
-        let vertical_layout =
-            abs_pos.x + configured_max + POPOVER_GAP + configured_max + POPOVER_GAP
-                > window.bounds().size.width;
-
-        deferred(
-            div()
-                .absolute()
-                .left(pos.x)
-                .top(pos.y)
-                .flex()
-                .flex_row()
-                .gap(POPOVER_GAP)
-                .items_start()
-                .when(vertical_layout, |this| this.flex_col())
-                .child(
-                    editor_popover("completion-menu", cx)
-                        .max_w(max_width)
-                        .min_w(px(120.))
-                        .child(List::new(&self.list).max_h(MAX_MENU_HEIGHT)),
-                )
-                .when_some(selected_documentation, |this, documentation| {
-                    let mut doc = match documentation {
-                        lsp_types::Documentation::String(s) => s.clone(),
-                        lsp_types::Documentation::MarkupContent(mc) => mc.value.clone(),
-                    };
-                    if vertical_layout {
-                        doc = doc.split("\n").next().unwrap_or_default().to_string();
-                    }
-
-                    this.child(
-                        div().child(
-                            editor_popover("completion-menu", cx)
-                                .w(configured_max)
-                                .px_2()
-                                .child(render_markdown("doc", doc, window, cx)),
-                        ),
-                    )
-                })
-                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                    this.hide(cx);
-                })),
-        )
+        deferred(AnchoredCompletion {
+            menu: cx.entity().downgrade(),
+            editor,
+            list: self.list.clone(),
+            offset: self.offset,
+            query_len: self.query.len(),
+            items_len,
+            documentation,
+        })
+        .with_priority(gpui_base::POPUP_PRIORITY)
         .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn highlight_ranges_are_ordered_and_do_not_overlap() {
+        assert_eq!(
+            retained_highlight_ranges("flag", [2..3, 0..1]),
+            vec![0..1, 2..3]
+        );
+        assert_eq!(retained_highlight_ranges("flag", [0..3, 2..4]), vec![0..4]);
+        assert_eq!(
+            retained_highlight_ranges("flag", [0..1, 1..2, 5..9, 2..3]),
+            vec![0..3]
+        );
+        assert_eq!(retained_highlight_ranges("你", [0..1, 0..3]), vec![0..3]);
+    }
+
+    #[gpui::test]
+    fn hiding_an_old_menu_does_not_dismiss_a_new_completion_response(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(crate::init);
+        let window = cx.add_empty_window();
+        let (editor, menu) = window.update(|window, cx| {
+            let editor = cx.new(|cx| EditorState::new(window, cx).default_value("co"));
+            let menu = CompletionMenu::new(editor.clone(), window, cx);
+            let old_items = vec![CompletionItem {
+                label: "const".into(),
+                ..Default::default()
+            }];
+            editor.update(cx, |editor, cx| {
+                editor.present_completion_items(0, "c", old_items.clone(), cx);
+            });
+            menu.update(cx, |menu, cx| {
+                menu.update_query(0, "c");
+                menu.show(1, old_items, window, cx);
+                // The overlay observes the old request being hidden while a
+                // replacement request is pending. Its deferred dismissal must
+                // not act on the replacement response that arrives next.
+                menu.hide(cx);
+            });
+            editor.update(cx, |editor, cx| {
+                editor.present_completion_items(
+                    0,
+                    "co",
+                    vec![CompletionItem {
+                        label: "const".into(),
+                        ..Default::default()
+                    }],
+                    cx,
+                );
+            });
+            (editor, menu)
+        });
+
+        cx.run_until_parked();
+
+        cx.read(|cx| {
+            let completion = editor.read(cx).completion_menu_state();
+            assert!(completion.open, "an old menu dismissed the new response");
+            assert_eq!(completion.query, "co");
+            assert_eq!(completion.items.len(), 1);
+            assert_eq!(completion.items[0].label, "const");
+        });
+        drop(menu);
     }
 }

@@ -572,7 +572,7 @@ fn window_bounds(cx: &App) -> WindowBounds {
         .primary_display()
         .map(|display| display.bounds().size)
         .unwrap_or(size(px(1440.), px(900.)));
-    WindowBounds::centered(size(screen.width * 0.92, screen.height * 0.9), cx)
+    WindowBounds::centered(None, size(screen.width * 0.92, screen.height * 0.9), cx)
 }
 
 pub struct Den {

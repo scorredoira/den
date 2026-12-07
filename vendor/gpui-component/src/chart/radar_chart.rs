@@ -1,5 +1,6 @@
 use std::{
     f32::consts::{PI, TAU},
+    hash::Hash,
     rc::Rc,
 };
 
@@ -13,7 +14,7 @@ use num_traits::Zero;
 use crate::{
     ActiveTheme,
     plot::{
-        Plot,
+        Plot, PlotAppear,
         label::{PlotLabel, TEXT_SIZE, Text},
         polygon,
         scale::{PlotValue, Scale, ScaleLinear},
@@ -22,7 +23,7 @@ use crate::{
     },
 };
 
-use super::{HOVER_DOT_SIZE, HOVER_HALO_SIZE, TooltipContent, caller_id};
+use super::{ChartAppear, HOVER_DOT_SIZE, HOVER_HALO_SIZE, TooltipContent, caller_id};
 
 const HALF_PI: f32 = PI / 2.;
 
@@ -97,7 +98,9 @@ where
     grid_levels: usize,
     dot: bool,
     id: ElementId,
+    accessibility_label: Option<SharedString>,
     interactive: bool,
+    appear: ChartAppear,
 }
 
 impl<T, Y> RadarChart<T, Y>
@@ -126,7 +129,9 @@ where
             grid_levels: DEFAULT_GRID_LEVELS,
             dot: false,
             id: caller_id(),
+            accessibility_label: None,
             interactive: true,
+            appear: ChartAppear::default(),
         }
     }
 
@@ -141,16 +146,47 @@ where
         self
     }
 
+    /// Name this chart for assistive technology, such as screen readers.
+    ///
+    /// A chart paints its data directly, so without a label it has no
+    /// accessibility node and a screen reader passes over it. With one, it is an
+    /// image named by `label`: say what it shows, such as
+    /// `"CPU usage, last 60 seconds"`. Leave it unset for a chart that only
+    /// decorates, or one whose value is already in text next to it.
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.accessibility_label = Some(label.into());
+        self
+    }
+
     /// Turn this chart's interactive layer on or off. On by default.
     ///
     /// The layer is the hitbox under the cursor and what it drives: a dot per
     /// series marks the hovered dimension, and a tooltip shows a row each. Turn
     /// it off for a chart that only decorates, or one an element above it wants
     /// the cursor for: without a hitbox it neither answers the mouse nor takes
-    /// the hover from what sits over it. A chart that is off also drops its path
-    /// cache, which is keyed on the same id.
+    /// the hover from what sits over it.
     pub fn interactive(mut self, interactive: bool) -> Self {
         self.interactive = interactive;
+        self
+    }
+
+    /// Draw the data in the first time this chart is painted. On by default.
+    ///
+    /// The theme sets how long it takes, and the system's reduced-motion
+    /// setting skips it. Turn it off for a chart that is painted again and
+    /// again as it scrolls in and out of view, such as one in each row of a
+    /// long list, where it would draw in every time.
+    pub fn appear(mut self, appear: bool) -> Self {
+        self.appear.set_enabled(appear);
+        self
+    }
+
+    /// Draw the data in again whenever `key` changes, such as the symbol or
+    /// period a chart shows.
+    ///
+    /// Without one the data draws in once, and later data paints in place.
+    pub fn appear_key(mut self, key: impl Hash) -> Self {
+        self.appear.set_key(key);
         self
     }
 
@@ -510,7 +546,8 @@ where
             }
         }
 
-        // Draw series
+        // Draw series. They grow out of the center as the chart appears.
+        let appear = self.appear.get().progress();
         for (i, value_fn) in self.values.iter().enumerate() {
             let stroke = self.series_stroke(i, cx);
             let fill = self
@@ -524,7 +561,7 @@ where
             let mut line = RadialLine::new()
                 .data(&self.data)
                 .angle(move |_, i| Some(i as f32 * angle_step))
-                .radius(move |d, _| scale.tick(&value_fn(d)))
+                .radius(move |d, _| scale.tick(&value_fn(d)).map(|r| r * appear))
                 .closed()
                 .fill(fill)
                 .stroke(stroke)
@@ -571,7 +608,23 @@ where
     }
 
     fn id(&self) -> Option<ElementId> {
-        self.interactive.then(|| self.id.clone())
+        Some(self.id.clone())
+    }
+
+    fn accessibility_label(&self) -> Option<SharedString> {
+        self.accessibility_label.clone()
+    }
+
+    fn interactive(&self) -> bool {
+        self.interactive
+    }
+
+    fn appear(&mut self, appear: PlotAppear, _window: &mut Window, _cx: &mut App) {
+        self.appear.update(appear);
+    }
+
+    fn appear_generation(&self) -> Option<u64> {
+        self.appear.generation()
     }
 
     fn tooltip_state(

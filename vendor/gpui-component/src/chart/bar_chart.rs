@@ -9,7 +9,7 @@ use gpui_component_macros::IntoPlot;
 use crate::{
     ActiveTheme,
     plot::{
-        AxisLabelPlacement, AxisLabelSide, AxisText, Grid, Plot, PlotAxis, PlotLabel,
+        AxisLabelPlacement, AxisLabelSide, AxisText, Grid, Plot, PlotAppear, PlotAxis, PlotLabel,
         label::{TEXT_GAP, TEXT_HEIGHT, TEXT_SIZE, Text, measure_text_width},
         scale::{PlotValue, Scale, ScaleBand, ScaleLinear},
         shape::{Bar, BarAlignment},
@@ -18,8 +18,8 @@ use crate::{
 };
 
 use super::{
-    AXIS_GAP, MAX_BAND_WIDTH, TickFormat, TooltipContent, VALUE_AXIS_GAP, build_band_labels,
-    caller_id, format_tick, labeled_items, value_axis_gap,
+    AXIS_GAP, ChartAppear, MAX_BAND_WIDTH, TickFormat, TooltipContent, VALUE_AXIS_GAP,
+    build_band_labels, caller_id, format_tick, labeled_items, value_axis_gap,
 };
 
 /// How much the bars away from the hovered one fade, as a share of their opacity.
@@ -67,7 +67,9 @@ where
     max_band_width: Pixels,
     min_length: f32,
     id: ElementId,
+    accessibility_label: Option<SharedString>,
     interactive: bool,
+    appear: ChartAppear,
     name: Option<SharedString>,
     tooltip_content: TooltipContent<T>,
     /// The label gaps of horizontal bars, measured in `prepaint` for the frame,
@@ -114,7 +116,9 @@ where
             max_band_width: px(MAX_BAND_WIDTH),
             min_length: 0.,
             id: caller_id(),
+            accessibility_label: None,
             interactive: true,
+            appear: ChartAppear::default(),
             name: None,
             tooltip_content: TooltipContent::default(),
             horizontal_gaps: (0., 0.),
@@ -134,16 +138,47 @@ where
         self
     }
 
+    /// Name this chart for assistive technology, such as screen readers.
+    ///
+    /// A chart paints its data directly, so without a label it has no
+    /// accessibility node and a screen reader passes over it. With one, it is an
+    /// image named by `label`: say what it shows, such as
+    /// `"CPU usage, last 60 seconds"`. Leave it unset for a chart that only
+    /// decorates, or one whose value is already in text next to it.
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.accessibility_label = Some(label.into());
+        self
+    }
+
     /// Turn this chart's interactive layer on or off. On by default.
     ///
     /// The layer is the hitbox under the cursor and what it drives: a crosshair
     /// marks the hovered band, and a tooltip shows its category and value. Turn
     /// it off for a chart that only decorates, or one an element above it wants
     /// the cursor for: without a hitbox it neither answers the mouse nor takes
-    /// the hover from what sits over it. A chart that is off also drops its path
-    /// cache, which is keyed on the same id.
+    /// the hover from what sits over it.
     pub fn interactive(mut self, interactive: bool) -> Self {
         self.interactive = interactive;
+        self
+    }
+
+    /// Draw the data in the first time this chart is painted. On by default.
+    ///
+    /// The theme sets how long it takes, and the system's reduced-motion
+    /// setting skips it. Turn it off for a chart that is painted again and
+    /// again as it scrolls in and out of view, such as one in each row of a
+    /// long list, where it would draw in every time.
+    pub fn appear(mut self, appear: bool) -> Self {
+        self.appear.set_enabled(appear);
+        self
+    }
+
+    /// Draw the data in again whenever `key` changes, such as the symbol or
+    /// period a chart shows.
+    ///
+    /// Without one the data draws in once, and later data paints in place.
+    pub fn appear_key(mut self, key: impl Hash) -> Self {
+        self.appear.set_key(key);
         self
     }
 
@@ -963,6 +998,10 @@ where
             1. - HOVER_DIM * hover.focus * distance
         };
 
+        // Every bar grows out of the zero line together as the chart appears,
+        // the way Chart.js draws bars in.
+        let appear = self.appear.get().progress();
+
         let mut bar = Bar::new()
             .data(&self.data)
             .alignment(alignment)
@@ -970,13 +1009,14 @@ where
             .cross(move |d| band_scale.tick(&band_fn_cloned(d)).map(|t| t + band_offset))
             .base(move |_| zero_pixel)
             .value(move |d| {
-                bar_end(
+                let end = bar_end(
                     &value_scale,
                     value_fn_cloned(d),
                     zero_pixel,
                     alignment,
                     min_length,
-                )
+                )?;
+                Some(zero_pixel + (end - zero_pixel) * appear)
             })
             .corner_radii(self.corner_radii);
 
@@ -1004,7 +1044,11 @@ where
                 BarAlignment::Right => TextAlign::Right,
             };
             bar = bar.label(move |d, p| {
-                let color = label_color_fn.as_ref().map_or(label_color, |f| f(d));
+                // A value label rides the end of its bar and fades in with it.
+                let color = label_color_fn
+                    .as_ref()
+                    .map_or(label_color, |f| f(d))
+                    .opacity(appear);
                 vec![Text::new(label(d), p, color).align(text_align)]
             });
         }
@@ -1016,7 +1060,23 @@ where
     }
 
     fn id(&self) -> Option<ElementId> {
-        self.interactive.then(|| self.id.clone())
+        Some(self.id.clone())
+    }
+
+    fn accessibility_label(&self) -> Option<SharedString> {
+        self.accessibility_label.clone()
+    }
+
+    fn interactive(&self) -> bool {
+        self.interactive
+    }
+
+    fn appear(&mut self, appear: PlotAppear, _window: &mut Window, _cx: &mut App) {
+        self.appear.update(appear);
+    }
+
+    fn appear_generation(&self) -> Option<u64> {
+        self.appear.generation()
     }
 
     fn tooltip_state(

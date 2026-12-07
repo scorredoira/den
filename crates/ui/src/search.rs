@@ -766,6 +766,8 @@ impl Render for SearchPanel {
                                 let hit_ix = *hit_ix;
                                 let view = view.clone();
                                 let line = hit.line;
+                                let match_bg: Hsla = rgb(0xea5c00).into();
+                                let match_bg = match_bg.opacity(if theme.mode.is_dark() { 0.38 } else { 0.30 });
                                 // The line's number only in its tooltip: the
                                 // width goes to the text, as in VS Code.
                                 h_flex()
@@ -786,7 +788,7 @@ impl Render for SearchPanel {
                                             .font_family(mono.clone())
                                             .text_color(theme.sidebar_foreground)
                                             .child(format!("{}{}", if from > 0 { "…" } else { "" }, before.trim_start()))
-                                            .child(div().bg(theme.warning.opacity(0.35)).child(matched))
+                                            .child(div().bg(match_bg).child(matched))
                                             .child(after),
                                     )
                                     .on_click({

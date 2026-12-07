@@ -148,7 +148,7 @@ impl Den {
         settings.recording = None;
         let plain_escape = keystroke.key == "escape" && !keystroke.modifiers.modified();
         if !plain_escape {
-            self.set_shortcut(id, Some(keystroke.unparse()), cx);
+            self.set_shortcut(id, Some(keystroke.unparse(shortcuts::host_os())), cx);
         }
         cx.notify();
     }
@@ -576,7 +576,7 @@ impl Den {
             }
         };
         let conflict = settings.conflict.as_ref().filter(|conflict| conflict.id == id).map(|conflict| {
-            let keys = Keystroke::parse(&conflict.keys).map(|keys| Kbd::format(&keys)).unwrap_or_default();
+            let keys = shortcuts::parse(&conflict.keys).map(|keys| Kbd::format(&keys)).unwrap_or_default();
             h_flex()
                 .pl_3()
                 .pb_1()

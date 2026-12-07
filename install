@@ -6,6 +6,10 @@
 # the next time it's opened.
 set -e
 dir="$(cd "$(dirname "$0")" && pwd)"
+# Use rust-toolchain.toml's toolchain even when a Rust from Homebrew is
+# earlier in PATH.
+rustc="$(rustup which rustc 2>/dev/null || true)"
+[ -n "$rustc" ] && PATH="${rustc%/*}:$PATH"
 # The same lint check as CI: a warning stops the install here instead of the
 # release's build later.
 cargo clippy --locked --quiet --manifest-path "$dir/Cargo.toml" --workspace --all-targets -- -D warnings
@@ -13,10 +17,7 @@ cargo build --locked --release --quiet --manifest-path "$dir/Cargo.toml" -p ui -
 linux="$dir/target/x86_64-unknown-linux-musl/release/den-agent"
 linux_built=0
 if command -v cargo-zigbuild >/dev/null; then
-  # The musl target lives in rustup's toolchain; a Rust from Homebrew earlier
-  # in PATH doesn't have it.
-  rustc="$(rustup which rustc 2>/dev/null || true)"
-  if PATH="${rustc:+${rustc%/*}:}$PATH" cargo zigbuild --locked --quiet --release -p agent --target x86_64-unknown-linux-musl \
+  if cargo zigbuild --locked --quiet --release -p agent --target x86_64-unknown-linux-musl \
     --manifest-path "$dir/Cargo.toml" 2>/dev/null; then
     linux_built=1
   else

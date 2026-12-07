@@ -1,59 +1,38 @@
-diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /private/tmp/claude-501/-Users-santi-Documents-projects-den/b659532e-19dd-4e69-81d3-4a5d9fcea60a/scratchpad/rel/gpui-component-0.7.0/Cargo.toml vendor/gpui-component/Cargo.toml
+diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /Users/santi/.gemini/antigravity-cli/brain/6c0301ce-a4d0-4337-92af-a845b0bf5ea0/scratch/gpui-check/gpui-component-0.12.0/Cargo.toml vendor/gpui-component/Cargo.toml
 --- a/Cargo.toml	2006-07-24 03:21:28
-+++ b/Cargo.toml	2026-10-13 09:32:24
-@@ -232,38 +232,11 @@
-     "dep:tree-sitter-zig",
- ]
- 
-+# (den) The [[test]] entries are dropped with tests/.
- [lib]
- name = "gpui_component"
++++ b/Cargo.toml	2026-12-07 10:21:11
+@@ -271,18 +271,6 @@
  path = "src/lib.rs"
  doctest = false
--
--[[test]]
--name = "base_compat"
--path = "tests/base_compat.rs"
--
--[[test]]
--name = "controlled_change_callbacks"
--path = "tests/controlled_change_callbacks.rs"
--
--[[test]]
--name = "legacy_button_compat"
--path = "tests/legacy_button_compat.rs"
--
--[[test]]
--name = "legacy_controls_compat"
--path = "tests/legacy_controls_compat.rs"
--
--[[test]]
--name = "legacy_language_config_compat"
--path = "tests/legacy_language_config_compat.rs"
--
--[[test]]
--name = "table_dump_range"
--path = "tests/table_dump_range.rs"
--
--[[test]]
--name = "theme_compat"
--path = "tests/theme_compat.rs"
  
+-[[test]]
+-name = "candlestick_bench"
+-path = "tests/candlestick_bench.rs"
+-
+-[[test]]
+-name = "integration"
+-path = "tests/integration/main.rs"
+-
+-[[test]]
+-name = "table_bench"
+-path = "tests/table_bench.rs"
+-
  [dependencies.anyhow]
  version = "1"
-diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /private/tmp/claude-501/-Users-santi-Documents-projects-den/b659532e-19dd-4e69-81d3-4a5d9fcea60a/scratchpad/rel/gpui-component-0.7.0/src/highlighter/highlighter.rs vendor/gpui-component/src/highlighter/highlighter.rs
+ 
+diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /Users/santi/.gemini/antigravity-cli/brain/6c0301ce-a4d0-4337-92af-a845b0bf5ea0/scratch/gpui-check/gpui-component-0.12.0/src/highlighter/highlighter.rs vendor/gpui-component/src/highlighter/highlighter.rs
 --- a/src/highlighter/highlighter.rs	2006-07-24 03:21:28
-+++ b/src/highlighter/highlighter.rs	2026-11-15 11:41:16
-@@ -14,7 +14,7 @@
++++ b/src/highlighter/highlighter.rs	2026-12-07 10:24:09
+@@ -15,7 +15,7 @@
  };
  use sum_tree::Bias;
  use tree_sitter::{
--    InputEdit, ParseOptions, Parser, Point, Query, QueryCursor, StreamingIterator, Tree,
-+    InputEdit, Node, ParseOptions, Parser, Point, Query, QueryCursor, StreamingIterator, Tree, // (den) Node
+-    InputEdit, ParseOptions, Parser, Point, Query, QueryCursor, QueryCursorOptions,
++    InputEdit, Node, ParseOptions, Parser, Point, Query, QueryCursor, QueryCursorOptions,
+     QueryCursorState, StreamingIterator, Tree,
  };
  
- const MAX_INJECTION_RANGES: usize = 4096;
-@@ -30,7 +30,7 @@
+@@ -43,7 +43,7 @@
  #[allow(unused)]
  pub struct SyntaxHighlighter {
      language: SharedString,
@@ -62,7 +41,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
      /// The full injections query. This is used to build injection layers during parsing.
      injections_query: Option<Arc<Query>>,
  
-@@ -365,6 +365,76 @@
+@@ -418,6 +418,76 @@
      }
  }
  
@@ -139,7 +118,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
  impl SyntaxHighlighter {
      /// Create a new SyntaxHighlighter for the given language.
      pub fn new(lang: &str) -> Self {
-@@ -426,44 +496,13 @@
+@@ -481,44 +551,13 @@
              .set_language(&grammar)
              .context("parse set_language")?;
  
@@ -190,7 +169,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
          // Find all of the highlighting patterns that are disabled for nodes that
          // have been identified as local variables.
          let non_local_variable_patterns = (0..query.pattern_count())
-@@ -1090,9 +1129,22 @@
+@@ -1333,9 +1372,22 @@
                  let Some(highlight_name) = query.capture_names().get(cap.index as usize) else {
                      continue;
                  };
@@ -214,7 +193,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
  
                  // Merge near range and same highlight name
                  let last_item = highlights.last();
-@@ -1326,6 +1378,49 @@
+@@ -1628,6 +1680,49 @@
      }
  }
  
@@ -264,7 +243,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
  #[cfg(test)]
  mod tests {
      use gpui::Hsla;
-@@ -1476,11 +1571,11 @@
+@@ -1806,11 +1901,11 @@
          let highlights = highlighter.match_styles(0..html.len());
  
          assert!(
@@ -278,15 +257,23 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
              "CSS color values inside style elements should be highlighted"
          );
      }
-diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /private/tmp/claude-501/-Users-santi-Documents-projects-den/b659532e-19dd-4e69-81d3-4a5d9fcea60a/scratchpad/rel/gpui-component-0.7.0/src/highlighter/input_adapter.rs vendor/gpui-component/src/highlighter/input_adapter.rs
+diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /Users/santi/.gemini/antigravity-cli/brain/6c0301ce-a4d0-4337-92af-a845b0bf5ea0/scratch/gpui-check/gpui-component-0.12.0/src/highlighter/input_adapter.rs vendor/gpui-component/src/highlighter/input_adapter.rs
 --- a/src/highlighter/input_adapter.rs	2006-07-24 03:21:28
-+++ b/src/highlighter/input_adapter.rs	2026-10-03 08:58:23
-@@ -234,29 +234,37 @@
-     tree: &tree_sitter::Tree,
-     byte_range: Range<usize>,
++++ b/src/highlighter/input_adapter.rs	2026-12-07 10:24:09
+@@ -256,36 +256,37 @@
+     text: &Rope,
+     rows: RangeInclusive<usize>,
  ) -> Vec<FoldRange> {
--    fn collect(node: tree_sitter::Node, bytes: &Range<usize>, ranges: &mut Vec<FoldRange>) {
--        if node.end_byte() <= bytes.start || node.start_byte() >= bytes.end {
+-    fn collect(
+-        node: tree_sitter::Node,
+-        text: &Rope,
+-        rows: &RangeInclusive<usize>,
+-        ranges: &mut Vec<FoldRange>,
+-    ) {
+-        let start = node.start_position().row;
+-        let end = node.end_position().row;
+-        // A node on one row has no child that spans two rows.
+-        if end == start || end + 1 < *rows.start() || start > *rows.end() {
 -            return;
 +    // (den) Walks the tree with a cursor instead of recursing: a deeply nested
 +    // tree (a long chain of expressions, say) overflowed the stack and crashed.
@@ -298,28 +285,24 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
 +    loop {
 +        let node = cursor.node();
 +        let mut descend = false;
-+        if node.is_named()
-+            && node.end_byte() > byte_range.start
-+            && node.start_byte() < byte_range.end
-+        {
++        if node.is_named() {
 +            let start = node.start_position().row;
 +            let end = node.end_position().row;
-+            if end.saturating_sub(start) >= 2 {
-+                ranges.push(FoldRange::new(start, end));
++            if end > start && end + 1 >= *rows.start() && start <= *rows.end() {
++                if let Some(range) = fold_range_for_node(node, text) {
++                    ranges.push(range);
++                }
 +                descend = true;
 +            }
          }
--        let start = node.start_position().row;
--        let end = node.end_position().row;
--        if end.saturating_sub(start) < 2 {
--            return;
+-        if let Some(range) = fold_range_for_node(node, text) {
+-            ranges.push(range);
 +        if descend && cursor.goto_first_child() {
 +            continue;
          }
--        ranges.push(FoldRange::new(start, end));
 -        let mut cursor = node.walk();
 -        for child in node.named_children(&mut cursor) {
--            collect(child, bytes, ranges);
+-            collect(child, text, rows, ranges);
 +        while !cursor.goto_next_sibling() {
 +            if !cursor.goto_parent() || cursor.depth() == 0 {
 +                ranges.sort_by_key(|range| range.start_line);
@@ -333,16 +316,17 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
 -    let mut ranges = Vec::new();
 -    let mut cursor = root.walk();
 -    for child in root.named_children(&mut cursor) {
--        collect(child, &byte_range, &mut ranges);
+-        collect(child, text, &rows, &mut ranges);
 -    }
 -    ranges.sort_by_key(|range| range.start_line);
 -    ranges.dedup_by_key(|range| range.start_line);
 -    ranges
  }
-+
-diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /private/tmp/claude-501/-Users-santi-Documents-projects-den/b659532e-19dd-4e69-81d3-4a5d9fcea60a/scratchpad/rel/gpui-component-0.7.0/src/highlighter/languages/css/highlights.scm vendor/gpui-component/src/highlighter/languages/css/highlights.scm
+ 
+ /// The fold of a multi-row node. The node's last row goes with the fold (hidden), unless it
+diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /Users/santi/.gemini/antigravity-cli/brain/6c0301ce-a4d0-4337-92af-a845b0bf5ea0/scratch/gpui-check/gpui-component-0.12.0/src/highlighter/languages/css/highlights.scm vendor/gpui-component/src/highlighter/languages/css/highlights.scm
 --- a/src/highlighter/languages/css/highlights.scm	1970-01-01 01:00:00
-+++ b/src/highlighter/languages/css/highlights.scm	2026-11-15 11:40:47
++++ b/src/highlighter/languages/css/highlights.scm	2026-12-07 10:21:21
 @@ -0,0 +1,70 @@
 +; (den) CSS colored like VS Code: selectors (with their `.`, `#` and `:`),
 +; property names, values, numbers with their units, strings. The first
@@ -414,9 +398,9 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
 +"," @punctuation.delimiter
 +":" @punctuation.delimiter
 +";" @punctuation.delimiter
-diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /private/tmp/claude-501/-Users-santi-Documents-projects-den/b659532e-19dd-4e69-81d3-4a5d9fcea60a/scratchpad/rel/gpui-component-0.7.0/src/highlighter/languages/go/highlights.scm vendor/gpui-component/src/highlighter/languages/go/highlights.scm
+diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /Users/santi/.gemini/antigravity-cli/brain/6c0301ce-a4d0-4337-92af-a845b0bf5ea0/scratch/gpui-check/gpui-component-0.12.0/src/highlighter/languages/go/highlights.scm vendor/gpui-component/src/highlighter/languages/go/highlights.scm
 --- a/src/highlighter/languages/go/highlights.scm	2006-07-24 03:21:28
-+++ b/src/highlighter/languages/go/highlights.scm	2026-10-03 17:22:26
++++ b/src/highlighter/languages/go/highlights.scm	2026-12-07 10:21:21
 @@ -1,3 +1,9 @@
 +; (den) Parameters come first: the first capture of a node wins over the generic
 +; `(identifier) @variable` below.
@@ -495,9 +479,9 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
 +  "select"
 +  "switch"
 +] @keyword.control
-diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /private/tmp/claude-501/-Users-santi-Documents-projects-den/b659532e-19dd-4e69-81d3-4a5d9fcea60a/scratchpad/rel/gpui-component-0.7.0/src/highlighter/languages/javascript/highlights.scm vendor/gpui-component/src/highlighter/languages/javascript/highlights.scm
+diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /Users/santi/.gemini/antigravity-cli/brain/6c0301ce-a4d0-4337-92af-a845b0bf5ea0/scratch/gpui-check/gpui-component-0.12.0/src/highlighter/languages/javascript/highlights.scm vendor/gpui-component/src/highlighter/languages/javascript/highlights.scm
 --- a/src/highlighter/languages/javascript/highlights.scm	2006-07-24 03:21:28
-+++ b/src/highlighter/languages/javascript/highlights.scm	2026-10-03 17:22:26
++++ b/src/highlighter/languages/javascript/highlights.scm	2026-12-07 10:21:21
 @@ -1,3 +1,9 @@
 +; (den) Parameters come first: the first capture of a node wins over the generic
 +; `(identifier) @variable` below.
@@ -578,9 +562,9 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
    "yield"
 -] @keyword
 +] @keyword.control
-diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /private/tmp/claude-501/-Users-santi-Documents-projects-den/b659532e-19dd-4e69-81d3-4a5d9fcea60a/scratchpad/rel/gpui-component-0.7.0/src/highlighter/languages/json/highlights.scm vendor/gpui-component/src/highlighter/languages/json/highlights.scm
+diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /Users/santi/.gemini/antigravity-cli/brain/6c0301ce-a4d0-4337-92af-a845b0bf5ea0/scratch/gpui-check/gpui-component-0.12.0/src/highlighter/languages/json/highlights.scm vendor/gpui-component/src/highlighter/languages/json/highlights.scm
 --- a/src/highlighter/languages/json/highlights.scm	2006-07-24 03:21:28
-+++ b/src/highlighter/languages/json/highlights.scm	2026-10-05 19:20:24
++++ b/src/highlighter/languages/json/highlights.scm	2026-12-07 10:21:21
 @@ -1,11 +1,15 @@
  (comment) @comment
  
@@ -599,9 +583,9 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
  
  [
    (true)
-diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /private/tmp/claude-501/-Users-santi-Documents-projects-den/b659532e-19dd-4e69-81d3-4a5d9fcea60a/scratchpad/rel/gpui-component-0.7.0/src/highlighter/languages/rust/highlights.scm vendor/gpui-component/src/highlighter/languages/rust/highlights.scm
+diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /Users/santi/.gemini/antigravity-cli/brain/6c0301ce-a4d0-4337-92af-a845b0bf5ea0/scratch/gpui-check/gpui-component-0.12.0/src/highlighter/languages/rust/highlights.scm vendor/gpui-component/src/highlighter/languages/rust/highlights.scm
 --- a/src/highlighter/languages/rust/highlights.scm	2006-07-24 03:21:28
-+++ b/src/highlighter/languages/rust/highlights.scm	2026-10-13 09:32:24
++++ b/src/highlighter/languages/rust/highlights.scm	2026-12-07 10:21:21
 @@ -103,31 +103,32 @@
  
  "as" @keyword
@@ -669,9 +653,9 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
  
  (escape_sequence) @escape
  
-diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /private/tmp/claude-501/-Users-santi-Documents-projects-den/b659532e-19dd-4e69-81d3-4a5d9fcea60a/scratchpad/rel/gpui-component-0.7.0/src/highlighter/languages/typescript/highlights.scm vendor/gpui-component/src/highlighter/languages/typescript/highlights.scm
+diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /Users/santi/.gemini/antigravity-cli/brain/6c0301ce-a4d0-4337-92af-a845b0bf5ea0/scratch/gpui-check/gpui-component-0.12.0/src/highlighter/languages/typescript/highlights.scm vendor/gpui-component/src/highlighter/languages/typescript/highlights.scm
 --- a/src/highlighter/languages/typescript/highlights.scm	2006-07-24 03:21:28
-+++ b/src/highlighter/languages/typescript/highlights.scm	2026-10-13 09:32:24
++++ b/src/highlighter/languages/typescript/highlights.scm	2026-12-07 10:21:21
 @@ -1,3 +1,10 @@
 +; (den) Parameters and namespaces come first: the first capture of a node wins
 +; over the generic `(identifier) @variable` below.
@@ -781,9 +765,9 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
 +  "with"
 +  "yield"
 +] @keyword.control
-diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /private/tmp/claude-501/-Users-santi-Documents-projects-den/b659532e-19dd-4e69-81d3-4a5d9fcea60a/scratchpad/rel/gpui-component-0.7.0/src/highlighter/languages.rs vendor/gpui-component/src/highlighter/languages.rs
+diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /Users/santi/.gemini/antigravity-cli/brain/6c0301ce-a4d0-4337-92af-a845b0bf5ea0/scratch/gpui-check/gpui-component-0.12.0/src/highlighter/languages.rs vendor/gpui-component/src/highlighter/languages.rs
 --- a/src/highlighter/languages.rs	2006-07-24 03:21:28
-+++ b/src/highlighter/languages.rs	2026-11-15 11:40:47
++++ b/src/highlighter/languages.rs	2026-12-07 10:21:21
 @@ -492,12 +492,17 @@
              #[cfg(feature = "tree-sitter-css")]
              Self::Css => (
@@ -804,9 +788,9 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
              #[cfg(feature = "tree-sitter-scala")]
              Self::Scala => (
                  tree_sitter_scala::LANGUAGE,
-diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /private/tmp/claude-501/-Users-santi-Documents-projects-den/b659532e-19dd-4e69-81d3-4a5d9fcea60a/scratchpad/rel/gpui-component-0.7.0/src/highlighter/registry.rs vendor/gpui-component/src/highlighter/registry.rs
+diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /Users/santi/.gemini/antigravity-cli/brain/6c0301ce-a4d0-4337-92af-a845b0bf5ea0/scratch/gpui-check/gpui-component-0.12.0/src/highlighter/registry.rs vendor/gpui-component/src/highlighter/registry.rs
 --- a/src/highlighter/registry.rs	2006-07-24 03:21:28
-+++ b/src/highlighter/registry.rs	2026-10-13 09:32:24
++++ b/src/highlighter/registry.rs	2026-12-07 10:21:21
 @@ -15,12 +15,14 @@
  
  use crate::{ActiveTheme, DEFAULT_THEME_COLORS, ThemeMode, highlighter::languages};
@@ -864,8 +848,8 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
      "variable.special",
      "variant",
  ];
-@@ -115,10 +126,20 @@
- #[derive(Debug, Default, Clone, PartialEq, Eq, Hash, JsonSchema, Serialize, Deserialize)]
+@@ -116,10 +127,20 @@
+ #[non_exhaustive]
  pub struct SyntaxColors {
      pub attribute: Option<ThemeStyle>,
 +    // (den) What XML and JSON need to look like VS Code: an attribute's
@@ -885,7 +869,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
      pub constructor: Option<ThemeStyle>,
      pub embedded: Option<ThemeStyle>,
      pub emphasis: Option<ThemeStyle>,
-@@ -129,11 +150,14 @@
+@@ -130,11 +151,14 @@
      pub function: Option<ThemeStyle>,
      pub hint: Option<ThemeStyle>,
      pub keyword: Option<ThemeStyle>,
@@ -900,7 +884,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
      pub number: Option<ThemeStyle>,
      pub operator: Option<ThemeStyle>,
      pub predictive: Option<ThemeStyle>,
-@@ -143,6 +167,13 @@
+@@ -144,6 +168,13 @@
      pub punctuation: Option<ThemeStyle>,
      #[serde(rename = "punctuation.bracket")]
      pub punctuation_bracket: Option<ThemeStyle>,
@@ -914,7 +898,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
      #[serde(rename = "punctuation.delimiter")]
      pub punctuation_delimiter: Option<ThemeStyle>,
      #[serde(rename = "punctuation.list_marker")]
-@@ -150,6 +181,10 @@
+@@ -151,6 +182,10 @@
      #[serde(rename = "punctuation.special")]
      pub punctuation_special: Option<ThemeStyle>,
      pub string: Option<ThemeStyle>,
@@ -925,7 +909,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
      #[serde(rename = "string.escape")]
      pub string_escape: Option<ThemeStyle>,
      #[serde(rename = "string.regex")]
-@@ -159,6 +194,8 @@
+@@ -160,6 +195,8 @@
      #[serde(rename = "string.special.symbol")]
      pub string_special_symbol: Option<ThemeStyle>,
      pub tag: Option<ThemeStyle>,
@@ -934,7 +918,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
      #[serde(rename = "tag.doctype")]
      pub tag_doctype: Option<ThemeStyle>,
      #[serde(rename = "text.code.span")]
-@@ -169,6 +206,8 @@
+@@ -170,6 +207,8 @@
      #[serde(rename = "type")]
      pub type_: Option<ThemeStyle>,
      pub variable: Option<ThemeStyle>,
@@ -943,7 +927,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
      #[serde(rename = "variable.special")]
      pub variable_special: Option<ThemeStyle>,
      pub variant: Option<ThemeStyle>,
-@@ -248,10 +287,13 @@
+@@ -249,10 +288,13 @@
  
          let style = match name {
              "attribute" => self.attribute,
@@ -957,7 +941,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
              "constructor" => self.constructor,
              "embedded" => self.embedded,
              "emphasis" => self.emphasis,
-@@ -260,9 +302,11 @@
+@@ -261,9 +303,11 @@
              "function" => self.function,
              "hint" => self.hint,
              "keyword" => self.keyword,
@@ -969,7 +953,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
              "number" => self.number,
              "operator" => self.operator,
              "predictive" => self.predictive,
-@@ -271,21 +315,28 @@
+@@ -272,21 +316,28 @@
              "property" => self.property,
              "punctuation" => self.punctuation,
              "punctuation.bracket" => self.punctuation_bracket,
@@ -998,11 +982,11 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
              "variable.special" => self.variable_special,
              "variant" => self.variant,
              _ => None,
-diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /private/tmp/claude-501/-Users-santi-Documents-projects-den/b659532e-19dd-4e69-81d3-4a5d9fcea60a/scratchpad/rel/gpui-component-0.7.0/src/highlighter/wasm_stub.rs vendor/gpui-component/src/highlighter/wasm_stub.rs
+diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /Users/santi/.gemini/antigravity-cli/brain/6c0301ce-a4d0-4337-92af-a845b0bf5ea0/scratch/gpui-check/gpui-component-0.12.0/src/highlighter/wasm_stub.rs vendor/gpui-component/src/highlighter/wasm_stub.rs
 --- a/src/highlighter/wasm_stub.rs	2006-07-24 03:21:28
-+++ b/src/highlighter/wasm_stub.rs	2026-10-13 09:32:24
-@@ -165,10 +165,20 @@
- #[derive(Debug, Default, Clone, PartialEq, Eq, Hash, JsonSchema, Serialize, Deserialize)]
++++ b/src/highlighter/wasm_stub.rs	2026-12-07 10:21:21
+@@ -185,10 +185,20 @@
+ #[non_exhaustive]
  pub struct SyntaxColors {
      pub attribute: Option<ThemeStyle>,
 +    // (den) What XML and JSON need to look like VS Code: an attribute's
@@ -1022,7 +1006,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
      pub constructor: Option<ThemeStyle>,
      pub embedded: Option<ThemeStyle>,
      pub emphasis: Option<ThemeStyle>,
-@@ -179,11 +189,14 @@
+@@ -199,11 +209,14 @@
      pub function: Option<ThemeStyle>,
      pub hint: Option<ThemeStyle>,
      pub keyword: Option<ThemeStyle>,
@@ -1037,7 +1021,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
      pub number: Option<ThemeStyle>,
      pub operator: Option<ThemeStyle>,
      pub predictive: Option<ThemeStyle>,
-@@ -193,6 +206,13 @@
+@@ -213,6 +226,13 @@
      pub punctuation: Option<ThemeStyle>,
      #[serde(rename = "punctuation.bracket")]
      pub punctuation_bracket: Option<ThemeStyle>,
@@ -1051,7 +1035,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
      #[serde(rename = "punctuation.delimiter")]
      pub punctuation_delimiter: Option<ThemeStyle>,
      #[serde(rename = "punctuation.list_marker")]
-@@ -200,6 +220,10 @@
+@@ -220,6 +240,10 @@
      #[serde(rename = "punctuation.special")]
      pub punctuation_special: Option<ThemeStyle>,
      pub string: Option<ThemeStyle>,
@@ -1062,7 +1046,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
      #[serde(rename = "string.escape")]
      pub string_escape: Option<ThemeStyle>,
      #[serde(rename = "string.regex")]
-@@ -209,6 +233,8 @@
+@@ -229,6 +253,8 @@
      #[serde(rename = "string.special.symbol")]
      pub string_special_symbol: Option<ThemeStyle>,
      pub tag: Option<ThemeStyle>,
@@ -1071,7 +1055,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
      #[serde(rename = "tag.doctype")]
      pub tag_doctype: Option<ThemeStyle>,
      #[serde(rename = "text.code.span")]
-@@ -219,6 +245,8 @@
+@@ -239,6 +265,8 @@
      #[serde(rename = "type")]
      pub type_: Option<ThemeStyle>,
      pub variable: Option<ThemeStyle>,
@@ -1080,7 +1064,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
      #[serde(rename = "variable.special")]
      pub variable_special: Option<ThemeStyle>,
      pub variant: Option<ThemeStyle>,
-@@ -232,10 +260,13 @@
+@@ -252,10 +280,13 @@
  
          let style = match name {
              "attribute" => self.attribute,
@@ -1094,7 +1078,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
              "constructor" => self.constructor,
              "embedded" => self.embedded,
              "emphasis" => self.emphasis,
-@@ -244,9 +275,11 @@
+@@ -264,9 +295,11 @@
              "function" => self.function,
              "hint" => self.hint,
              "keyword" => self.keyword,
@@ -1106,7 +1090,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
              "number" => self.number,
              "operator" => self.operator,
              "predictive" => self.predictive,
-@@ -255,21 +288,28 @@
+@@ -275,21 +308,28 @@
              "property" => self.property,
              "punctuation" => self.punctuation,
              "punctuation.bracket" => self.punctuation_bracket,
@@ -1135,7 +1119,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
              "variable.special" => self.variable_special,
              "variant" => self.variant,
              _ => None,
-@@ -286,12 +326,14 @@
+@@ -306,12 +346,14 @@
      }
  
      pub fn style_for_index(&self, index: usize) -> Option<HighlightStyle> {
@@ -1151,7 +1135,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
              "constructor",
              "embedded",
              "emphasis",
-@@ -300,9 +342,11 @@
+@@ -320,9 +362,11 @@
              "function",
              "hint",
              "keyword",
@@ -1163,7 +1147,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
              "number",
              "operator",
              "predictive",
-@@ -311,21 +355,28 @@
+@@ -331,21 +375,28 @@
              "property",
              "punctuation",
              "punctuation.bracket",
@@ -1192,9 +1176,9 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
              "variable.special",
              "variant",
          ];
-diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /private/tmp/claude-501/-Users-santi-Documents-projects-den/b659532e-19dd-4e69-81d3-4a5d9fcea60a/scratchpad/rel/gpui-component-0.7.0/src/input/editor.rs vendor/gpui-component/src/input/editor.rs
+diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /Users/santi/.gemini/antigravity-cli/brain/6c0301ce-a4d0-4337-92af-a845b0bf5ea0/scratch/gpui-check/gpui-component-0.12.0/src/input/editor.rs vendor/gpui-component/src/input/editor.rs
 --- a/src/input/editor.rs	2006-07-24 03:21:28
-+++ b/src/input/editor.rs	2026-10-30 19:07:13
++++ b/src/input/editor.rs	2026-12-07 10:21:21
 @@ -1,7 +1,7 @@
  use std::rc::Rc;
  
@@ -1204,7 +1188,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
      Window, prelude::FluentBuilder as _, relative,
  };
  
-@@ -33,6 +33,9 @@
+@@ -35,6 +35,9 @@
      context_menu_builder: Option<Rc<dyn Fn(NativeMenu, &mut Window, &mut App) -> NativeMenu>>,
  
      paste_handler: Option<Rc<dyn Fn(&gpui::ClipboardItem, &mut Window, &mut App) -> bool>>,
@@ -1214,7 +1198,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
  }
  
  impl Editor {
-@@ -50,6 +53,7 @@
+@@ -54,6 +57,7 @@
              aria_label: None,
              context_menu_builder: None,
              paste_handler: None,
@@ -1222,7 +1206,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
          }
      }
  
-@@ -125,6 +129,12 @@
+@@ -139,6 +143,12 @@
          self.paste_handler = Some(Rc::new(handler));
          self
      }
@@ -1234,8 +1218,8 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
 +    }
  }
  
- impl Styled for Editor {
-@@ -158,6 +168,7 @@
+ /// Match the padding and density of Input and Textarea in the same form by
+@@ -184,6 +194,7 @@
              .when_some(self.paste_handler, |this, handler| {
                  this.on_paste(move |item, window, cx| handler(item, window, cx))
              })
@@ -1243,28 +1227,28 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
              .refine_style(&self.style)
      }
  }
-diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /private/tmp/claude-501/-Users-santi-Documents-projects-den/b659532e-19dd-4e69-81d3-4a5d9fcea60a/scratchpad/rel/gpui-component-0.7.0/src/input/input.rs vendor/gpui-component/src/input/input.rs
+diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /Users/santi/.gemini/antigravity-cli/brain/6c0301ce-a4d0-4337-92af-a845b0bf5ea0/scratch/gpui-check/gpui-component-0.12.0/src/input/input.rs vendor/gpui-component/src/input/input.rs
 --- a/src/input/input.rs	2006-07-24 03:21:28
-+++ b/src/input/input.rs	2026-10-30 19:07:13
-@@ -111,6 +111,9 @@
- pub struct Input {
++++ b/src/input/input.rs	2026-12-07 10:26:19
+@@ -226,6 +226,9 @@
      token_renderer: Option<gpui_base::input::InlineTokenRenderer>,
      token_click_listener: Option<gpui_base::input::InlineTokenClickListener>,
+     token_hover_listener: Option<gpui_base::input::InlineTokenHoverListener>,
 +    /// (den) Drawn over the text and under the find bar: the app's labels
 +    /// at the ends of lines.
 +    under_find_bar: Vec<AnyElement>,
      id: Option<ElementId>,
      state: TextInputState,
      style: StyleRefinement,
-@@ -238,6 +241,7 @@
-             paste_handler: None,
+@@ -367,6 +370,7 @@
              token_renderer: None,
              token_click_listener: None,
+             token_hover_listener: None,
 +            under_find_bar: Vec::new(),
+             list: None,
          }
      }
- 
-@@ -365,6 +369,13 @@
+@@ -524,6 +528,13 @@
          self
      }
  
@@ -1278,23 +1262,33 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
      /// Intercept paste payloads (images, files) before the default text insertion.
      ///
      /// The handler receives the clipboard item and returns whether it took the
-@@ -503,14 +514,27 @@
-     /// This method must after the refine_style.
+@@ -647,16 +658,32 @@
      fn render_editor(
          input_state: TextInputState,
+         gutter_style: GutterStyle,
 +        under_find_bar: Vec<AnyElement>,
          search_panel: Option<AnyElement>,
          _: &Window,
      ) -> impl IntoElement {
 -        v_flex().size_full().children(search_panel).child(
+-            div().relative().flex_1().child(match input_state {
+-                TextInputState::Editor(state) => BaseEditor::new(&state)
+-                    .with_line_number_renderer(gutter_style)
+-                    .into_any_element(),
+-                state => state.into_any_element(),
+-            }),
 +        // (den) The find bar floats at the top right, over the text and
 +        // clear of the scrollbar, and narrows when there isn't room.
 +        v_flex().size_full().child(
-             div()
-                 .relative()
-                 .flex_1()
--                .child(input_state.into_any_element()),
-+                .child(input_state.into_any_element())
++            div()
++                .relative()
++                .flex_1()
++                .child(match input_state {
++                    TextInputState::Editor(state) => BaseEditor::new(&state)
++                        .with_line_number_renderer(gutter_style)
++                        .into_any_element(),
++                    state => state.into_any_element(),
++                })
 +                .children(under_find_bar)
 +                .children(search_panel.map(|panel| {
 +                    h_flex()
@@ -1308,39 +1302,39 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
          )
      }
  }
-@@ -789,7 +813,7 @@
-                     .child(p)
-             }))
-             .when(presentation.is_multi_line(), |this| {
--                this.child(Self::render_editor(state.clone(), overlays.search, window))
-+                this.child(Self::render_editor(state.clone(), self.under_find_bar, overlays.search, window))
-             })
-             .when(!presentation.is_multi_line(), |this| {
-                 this.child(state.clone().into_any_element())
-diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /private/tmp/claude-501/-Users-santi-Documents-projects-den/b659532e-19dd-4e69-81d3-4a5d9fcea60a/scratchpad/rel/gpui-component-0.7.0/src/input/mod.rs vendor/gpui-component/src/input/mod.rs
+@@ -962,6 +989,7 @@
+                 this.child(Self::render_editor(
+                     state.clone(),
+                     self.gutter_style,
++                    self.under_find_bar,
+                     overlays.search,
+                     window,
+                 ))
+diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /Users/santi/.gemini/antigravity-cli/brain/6c0301ce-a4d0-4337-92af-a845b0bf5ea0/scratch/gpui-check/gpui-component-0.12.0/src/input/mod.rs vendor/gpui-component/src/input/mod.rs
 --- a/src/input/mod.rs	2006-07-24 03:21:28
-+++ b/src/input/mod.rs	2026-10-13 09:32:24
-@@ -6,6 +6,7 @@
++++ b/src/input/mod.rs	2026-12-07 10:24:09
+@@ -7,6 +7,7 @@
      ActivateToken, InlineToken, InlineTokenClickEvent, InlineTokenContext, InlineTokenError,
-     InlineTokenSpan, InputContent,
+     InlineTokenHoverEvent, InlineTokenSpan, InputContent,
  };
 +pub use search::FindBarMemory; // (den)
  pub use token::InputToken;
  pub mod language_config;
- mod number_input;
-@@ -32,7 +33,7 @@
-     Lsp, MaskPattern, MoveDown, MoveEnd, MoveHome, MoveLeft, MovePageDown, MovePageUp, MoveRight,
-     MoveToEnd, MoveToEndOfLine, MoveToNextWord, MoveToPreviousWord, MoveToStart, MoveToStartOfLine,
-     MoveUp, Outdent, OutdentInline, Paste, Point, RangeDecoration, RangeDecorationCollection,
+ mod list_popup;
+@@ -39,7 +40,8 @@
+     MoveToNextWord, MoveToPreviousWord, MoveToStart, MoveToStartOfLine, MoveUp, Outdent,
+     OutdentInline, OverviewRulerDecoration, OverviewRulerDecorationCollection, OverviewRulerLane,
+     Paste, Point, PrepaintCaretGeometry, RangeDecoration, RangeDecorationCollection,
 -    RangeDecorationStyle, Redo, Replace, Rope, RopeExt, RopeLines, Search, SelectAll, SelectToEnd,
-+    RangeDecorationStyle, Redo, Replace, Rope, RopeExt, RopeLines, Search, SearchOptions, SelectAll, SelectToEnd, // (den) SearchOptions
++    RangeDecorationStyle, Redo, Replace, Rope, RopeExt, RopeLines, Search, SearchOptions, SelectAll,
++    SelectToEnd,
      SelectToEndOfLine, SelectToNextWordEnd, SelectToPreviousWordStart, SelectToStart,
-     SelectToStartOfLine, Selection, ShowCharacterPalette, ShowDocumentHandler, TabSize,
-     TextDecoration, TextDecorationCollection, TextareaState, ToggleCodeActions, Undo,
-diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /private/tmp/claude-501/-Users-santi-Documents-projects-den/b659532e-19dd-4e69-81d3-4a5d9fcea60a/scratchpad/rel/gpui-component-0.7.0/src/input/overlay.rs vendor/gpui-component/src/input/overlay.rs
+     SelectToStartOfLine, Selection, ShowCharacterPalette, ShowCompletions, ShowDocumentHandler,
+     ShowHover, Spacer, SpacerProvider, TabSize, TextDecoration, TextDecorationCollection,
+diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /Users/santi/.gemini/antigravity-cli/brain/6c0301ce-a4d0-4337-92af-a845b0bf5ea0/scratch/gpui-check/gpui-component-0.12.0/src/input/overlay.rs vendor/gpui-component/src/input/overlay.rs
 --- a/src/input/overlay.rs	2006-07-24 03:21:28
-+++ b/src/input/overlay.rs	2026-10-13 09:32:24
-@@ -522,7 +522,7 @@
++++ b/src/input/overlay.rs	2026-12-07 10:21:21
+@@ -559,7 +559,7 @@
              state.update(cx, |state, cx| {
                  state.set_value("foo bar foo baz foo", window, cx);
                  state.open_search(false, cx);
@@ -1349,36 +1343,70 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
                  assert_eq!(state.next_search_match(cx), Some(8..11));
                  assert_eq!(state.search_session().matcher.current_match_index(), 1);
                  state.close_search(cx);
-diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /private/tmp/claude-501/-Users-santi-Documents-projects-den/b659532e-19dd-4e69-81d3-4a5d9fcea60a/scratchpad/rel/gpui-component-0.7.0/src/input/popovers/completion_menu.rs vendor/gpui-component/src/input/popovers/completion_menu.rs
+diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /Users/santi/.gemini/antigravity-cli/brain/6c0301ce-a4d0-4337-92af-a845b0bf5ea0/scratch/gpui-check/gpui-component-0.12.0/src/input/popovers/completion_menu.rs vendor/gpui-component/src/input/popovers/completion_menu.rs
 --- a/src/input/popovers/completion_menu.rs	2006-07-24 03:21:28
-+++ b/src/input/popovers/completion_menu.rs	2026-10-13 09:32:24
-@@ -2,38 +2,79 @@
++++ b/src/input/popovers/completion_menu.rs	2026-12-07 10:33:19
+@@ -1,17 +1,23 @@
+ use std::{ops::Range, rc::Rc};
  
  use gpui::{
-     Action, AnyElement, App, AppContext, Context, DismissEvent, Empty, Entity, EventEmitter,
--    Half as _, HighlightStyle, InteractiveElement as _, IntoElement, ParentElement, Pixels, Point,
-+    Half as _, HighlightStyle, Hsla, InteractiveElement as _, IntoElement, ParentElement, Pixels, Point,
-     Render, RenderOnce, SharedString, Styled, StyledText, Subscription, WeakEntity, Window,
-     deferred, div, prelude::FluentBuilder, px, relative,
+-    Action, AnyElement, App, AppContext, Context, DismissEvent, Empty, Entity, EventEmitter,
+-    HighlightStyle, InteractiveElement as _, IntoElement, ParentElement, Pixels, Render,
+-    RenderOnce, SharedString, Styled, StyledText, Subscription, WeakEntity, Window, deferred, div,
+-    prelude::FluentBuilder, px, rems,
++    Action, AnyElement, App, AppContext, AvailableSpace, Bounds, Context, DismissEvent, Element,
++    ElementId, Empty, Entity, EventEmitter, HighlightStyle, Hsla, InteractiveElement as _,
++    IntoElement, LayoutId, MouseDownEvent, ParentElement, Pixels, Point, Position, Render,
++    RenderOnce, SharedString, StatefulInteractiveElement as _, Style, Styled, StyledText,
++    Subscription, WeakEntity, Window, deferred, div, prelude::FluentBuilder, px, rgb, white,
  };
+-use gpui_base::TestSupportExt as _;
+-use gpui_base::input::CompletionHighlighter;
 -use lsp_types::CompletionItem;
-+use gpui_base::input::RopeExt as _;
++use gpui_base::input::{CompletionHighlighter, RopeExt as _};
 +use lsp_types::{CompletionItem, CompletionItemKind};
  
- const MAX_MENU_HEIGHT: Pixels = px(240.);
+-const MAX_MENU_HEIGHT: Pixels = px(240.);
++const MAX_VISIBLE_ROWS: usize = 12;
++const DEFAULT_MENU_WIDTH: Pixels = px(420.);
++const DOC_MAX_WIDTH: Pixels = px(360.);
  const POPOVER_GAP: Pixels = px(4.);
++const SNAP_TO_EDGE: Pixels = px(8.);
++const ROW_PAD_X: Pixels = px(6.);
++const ICON_SIZE: Pixels = px(14.);
++const ICON_GAP: Pixels = px(6.);
+ 
+ /// Drop ranges a custom highlighter cannot safely paint, then order the rest.
+ ///
+@@ -20,6 +26,7 @@
+ /// remains is sorted and merged: GPUI builds text runs assuming highlights
+ /// are ordered and do not overlap, and an overlap makes the run longer than
+ /// the label.
++#[allow(dead_code)]
+ fn retained_highlight_ranges(
+     label: &str,
+     ranges: impl IntoIterator<Item = Range<usize>>,
+@@ -49,30 +56,79 @@
+ }
  
  use crate::{
--    ActiveTheme, IndexPath, Selectable, actions, h_flex,
+-    ActiveTheme, IndexPath, Selectable, ThemeStyled as _, actions, h_flex,
 +    ActiveTheme, Icon, IndexPath, Selectable, actions, h_flex,
      input::{
          self, EditorState,
-         popovers::{editor_popover, render_markdown},
+-        popovers::{CaretAnchoredPopup, editor_popover, render_markdown},
++        popovers::{render_markdown, vscode_popover},
      },
 -    label::Label,
      list::{List, ListDelegate, ListEvent, ListState},
+-    menu::MenuItemElement,
  };
  
++/// (den) Row height matching the editor's line height and VS Code's 22 px default.
++fn row_height(cx: &App) -> Pixels {
++    (cx.theme().mono_font_size * 1.65).round().max(px(22.))
++}
++
  struct ContextMenuDelegate {
      query: SharedString,
 -    menu: Entity<CompletionMenu>,
@@ -1389,6 +1417,8 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
 +    editor: WeakEntity<EditorState>,
      items: Vec<Rc<CompletionItem>>,
      selected_ix: usize,
++    #[allow(dead_code)]
+     highlight: Rc<CompletionHighlighter>,
 +    /// (den) Items already asked for their detail and documentation.
 +    resolved: std::collections::HashSet<usize>,
  }
@@ -1424,7 +1454,11 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
 +            };
 +            let _ = list.update(cx, |list, cx| {
 +                let delegate = list.delegate_mut();
-+                if delegate.items.get(ix).is_some_and(|current| Rc::ptr_eq(current, &item)) {
++                if delegate
++                    .items
++                    .get(ix)
++                    .is_some_and(|current| Rc::ptr_eq(current, &item))
++                {
 +                    delegate.items[ix] = Rc::new(resolved);
 +                }
 +                cx.notify();
@@ -1437,68 +1471,145 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
      fn selected_item(&self) -> Option<&Rc<CompletionItem>> {
          self.items.get(self.selected_ix)
      }
-@@ -85,21 +126,18 @@
+@@ -85,6 +141,7 @@
+     children: Vec<AnyElement>,
+     selected: bool,
+     query: SharedString,
++    #[allow(dead_code)]
+     highlight: Rc<CompletionHighlighter>,
+ }
+ 
+@@ -93,7 +150,8 @@
+         ix: usize,
+         item: Rc<CompletionItem>,
+         query: SharedString,
+-        highlight: Rc<CompletionHighlighter>,
++        #[allow(dead_code)]
++    highlight: Rc<CompletionHighlighter>,
+     ) -> Self {
+         Self {
+             ix,
+@@ -124,53 +182,159 @@
+ impl RenderOnce for CompletionMenuItem {
+     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
          let item = self.item;
++        let dark = cx.theme().mode.is_dark();
++        let font_size = cx.theme().mono_font_size;
++        let row_h = row_height(cx);
  
          let deprecated = item.deprecated.unwrap_or(false);
--        let matched_len = item
--            .filter_text
--            .as_ref()
--            .map(|s| s.len())
--            .unwrap_or(self.highlight_prefix.len())
--            .min(item.label.len());
-+        // (den) The letters of the label that match what's typed, as VS Code.
+-        let highlights = retained_highlight_ranges(
+-            &item.label,
+-            (self.highlight)(self.query.as_ref(), item.as_ref()),
+-        )
+-        .into_iter()
+-        .map(|range| {
+-            (
+-                range,
+-                HighlightStyle {
+-                    color: Some(cx.theme().blue),
+-                    ..Default::default()
+-                },
+-            )
+-        })
+-        .collect::<Vec<_>>();
++        // (den) VS Code Modern suggest widget palette (light & dark).
++        let (selected_bg, hover_bg, match_color, detail_color) = if dark {
++            let match_c: Hsla = rgb(0x2aaaff).into();
++            (rgb(0x04395e), rgb(0x2a2d2e), match_c, white().opacity(0.75))
++        } else {
++            let match_c: Hsla = if self.selected {
++                rgb(0xbbe7ff).into()
++            } else {
++                rgb(0x0066bf).into()
++            };
++            (rgb(0x0060c0), rgb(0xe8e8e8), match_c, white().opacity(0.85))
++        };
 +        let highlight = HighlightStyle {
-+            color: Some(cx.theme().blue),
++            color: Some(match_color),
 +            font_weight: Some(gpui::FontWeight::BOLD),
 +            ..Default::default()
 +        };
-+        let highlights = matched(&item.label, &self.highlight_prefix)
++        let highlights = matched(&item.label, &self.query)
 +            .into_iter()
 +            .map(|range| (range, highlight))
 +            .collect::<Vec<_>>();
 +        let (icon, color) = kind_icon(item.kind, cx);
++        let icon_color = if self.selected && !dark {
++            white()
++        } else {
++            color
++        };
  
--        let highlights = vec![(
--            0..matched_len,
--            HighlightStyle {
--                color: Some(cx.theme().blue),
--                ..Default::default()
--            },
--        )];
--
-         h_flex()
-             .id(self.ix)
-             .gap_2()
-@@ -113,19 +151,83 @@
-                 this.bg(cx.theme().tokens.accent)
-                     .text_color(cx.theme().accent_foreground)
-             })
--            .child(div().child(StyledText::new(item.label.clone()).with_highlights(highlights)))
--            .when(item.detail.is_some(), |this| {
-+            .child(Icon::default().path(icon).size_3p5().flex_none().text_color(color))
+-        MenuItemElement::new(self.ix)
+-            .aria_label(item.label.clone())
+-            .selected(self.selected)
+-            .text_sm()
+-            .py_0()
+-            .px_2()
+-            .h(rems(26. / 16.))
+-            .mb_0p5()
+-            .rounded(cx.theme().radius)
+-            .when(item.deprecated.unwrap_or(false), |this| this.line_through())
++        h_flex()
++            .id(self.ix)
++            .w_full()
++            .h(row_h)
++            .px(ROW_PAD_X)
++            .gap(ICON_GAP)
++            .items_center()
++            .font_family(cx.theme().mono_font_family.clone())
++            .text_size(font_size)
++            .line_height(row_h)
++            .when(deprecated, |this| this.line_through())
++            .when(!self.selected, |this| {
++                this.hover(move |this| this.bg(hover_bg))
++            })
++            .when(self.selected, |this| {
++                this.bg(selected_bg).text_color(white())
++            })
+             .child(
+-                h_flex()
+-                    .w_full()
+-                    .gap_3()
+-                    .justify_between()
+-                    .child(StyledText::new(item.label.clone()).with_highlights(highlights))
+-                    .when_some(item.detail.as_ref(), |this, detail| {
+-                        this.child(
+-                            Label::new(detail.clone())
+-                                .text_color(cx.theme().muted_foreground)
+-                                .when(deprecated, |this| this.line_through())
+-                                .italic(),
+-                        )
+-                    }),
++                Icon::default()
++                    .path(icon)
++                    .size(ICON_SIZE)
++                    .flex_none()
++                    .text_color(icon_color),
+             )
 +            .child(
 +                div()
 +                    .flex_none()
 +                    .child(StyledText::new(item.label.clone()).with_highlights(highlights)),
 +            )
 +            // (den) The detail only on the selected one, at the right, as VS Code.
-+            .when_some(item.detail.clone().filter(|_| self.selected), |this, detail| {
-                 this.child(
--                    Label::new(item.detail.as_deref().unwrap_or("").to_string())
--                        .text_color(cx.theme().muted_foreground)
-+                    div()
-+                        .flex_1()
-+                        .min_w_0()
-+                        .pl_4()
-+                        .truncate()
-+                        .text_right()
-+                        .opacity(0.7)
-                         .when(deprecated, |this| this.line_through())
--                        .italic(),
-+                        .child(detail),
-                 )
-             })
++            .when_some(
++                item.detail.clone().filter(|_| self.selected),
++                |this, detail| {
++                    this.child(
++                        div()
++                            .flex_1()
++                            .min_w_0()
++                            .pl_4()
++                            .truncate()
++                            .text_right()
++                            .text_color(detail_color)
++                            .when(deprecated, |this| this.line_through())
++                            .child(detail),
++                    )
++                },
++            )
              .children(self.children)
      }
  }
@@ -1512,7 +1623,10 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
 +    if label.to_lowercase().starts_with(&query.to_lowercase()) {
 +        // As many characters as the query has: lowercase may change byte
 +        // lengths (`İ`), so the query's length in bytes may end mid-character.
-+        let end = label.char_indices().nth(query.chars().count()).map_or(label.len(), |(ix, _)| ix);
++        let end = label
++            .char_indices()
++            .nth(query.chars().count())
++            .map_or(label.len(), |(ix, _)| ix);
 +        return vec![0..end];
 +    }
 +    let mut ranges: Vec<std::ops::Range<usize>> = Vec::new();
@@ -1534,24 +1648,38 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
 +/// (den) The icon and color of a `CompletionItemKind`, after VS Code's.
 +fn kind_icon(kind: Option<CompletionItemKind>, cx: &App) -> (&'static str, Hsla) {
 +    let theme = cx.theme();
++    let dark = theme.mode.is_dark();
++    let purple: Hsla = if dark { rgb(0xb180d7) } else { rgb(0x652d90) }.into();
++    let blue: Hsla = if dark { rgb(0x75beff) } else { rgb(0x007acc) }.into();
++    let orange: Hsla = if dark { rgb(0xee9d28) } else { rgb(0xd67e00) }.into();
 +    match kind {
-+        Some(CompletionItemKind::METHOD | CompletionItemKind::FUNCTION | CompletionItemKind::CONSTRUCTOR) => {
-+            ("icons/box.svg", theme.magenta)
++        Some(
++            CompletionItemKind::METHOD
++            | CompletionItemKind::FUNCTION
++            | CompletionItemKind::CONSTRUCTOR,
++        ) => ("icons/box.svg", purple),
++        Some(CompletionItemKind::FIELD | CompletionItemKind::PROPERTY) => ("icons/tag.svg", blue),
++        Some(
++            CompletionItemKind::VARIABLE
++            | CompletionItemKind::VALUE
++            | CompletionItemKind::REFERENCE,
++        ) => ("icons/variable.svg", blue),
++        Some(CompletionItemKind::CONSTANT) => ("icons/pi.svg", blue),
++        Some(CompletionItemKind::CLASS | CompletionItemKind::STRUCT) => ("icons/shapes.svg", orange),
++        Some(CompletionItemKind::INTERFACE | CompletionItemKind::TYPE_PARAMETER) => {
++            ("icons/type.svg", blue)
 +        }
-+        Some(CompletionItemKind::FIELD | CompletionItemKind::PROPERTY) => ("icons/tag.svg", theme.blue),
-+        Some(CompletionItemKind::VARIABLE | CompletionItemKind::VALUE | CompletionItemKind::REFERENCE) => {
-+            ("icons/variable.svg", theme.blue)
++        Some(CompletionItemKind::ENUM | CompletionItemKind::ENUM_MEMBER) => {
++            ("icons/list.svg", orange)
 +        }
-+        Some(CompletionItemKind::CONSTANT) => ("icons/pi.svg", theme.blue),
-+        Some(CompletionItemKind::CLASS | CompletionItemKind::STRUCT) => ("icons/shapes.svg", theme.yellow),
-+        Some(CompletionItemKind::INTERFACE | CompletionItemKind::TYPE_PARAMETER) => ("icons/type.svg", theme.cyan),
-+        Some(CompletionItemKind::ENUM | CompletionItemKind::ENUM_MEMBER) => ("icons/list.svg", theme.yellow),
 +        Some(CompletionItemKind::MODULE) => ("icons/package.svg", theme.muted_foreground),
-+        Some(CompletionItemKind::KEYWORD | CompletionItemKind::OPERATOR) => ("icons/key.svg", theme.muted_foreground),
++        Some(CompletionItemKind::KEYWORD | CompletionItemKind::OPERATOR) => {
++            ("icons/key.svg", theme.muted_foreground)
++        }
 +        Some(CompletionItemKind::SNIPPET) => ("icons/code.svg", theme.muted_foreground),
 +        Some(CompletionItemKind::FILE) => ("icons/file.svg", theme.muted_foreground),
 +        Some(CompletionItemKind::FOLDER) => ("icons/folder.svg", theme.muted_foreground),
-+        Some(CompletionItemKind::EVENT) => ("icons/zap.svg", theme.yellow),
++        Some(CompletionItemKind::EVENT) => ("icons/zap.svg", orange),
 +        _ => ("icons/type.svg", theme.muted_foreground),
 +    }
 +}
@@ -1559,7 +1687,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
  impl EventEmitter<DismissEvent> for ContextMenuDelegate {}
  
  impl ListDelegate for ContextMenuDelegate {
-@@ -152,6 +254,13 @@
+@@ -202,6 +366,13 @@
          cx: &mut Context<ListState<Self>>,
      ) {
          self.selected_ix = ix.map(|i| i.row).unwrap_or(0);
@@ -1573,7 +1701,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
          cx.notify();
      }
  
-@@ -160,7 +269,7 @@
+@@ -210,7 +381,7 @@
              return;
          };
  
@@ -1582,7 +1710,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
              this.select_item(&item, window, cx);
          });
      }
-@@ -189,12 +298,14 @@
+@@ -239,13 +410,15 @@
          cx: &mut App,
      ) -> Entity<Self> {
          cx.new(|cx| {
@@ -1595,11 +1723,12 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
 +                editor: editor.downgrade(),
                  items: vec![],
                  selected_ix: 0,
+                 highlight: Rc::new(gpui_base::input::highlight_prefix),
 +                resolved: Default::default(),
              };
  
              let list = cx.new(|cx| ListState::new(menu, window, cx));
-@@ -319,6 +430,22 @@
+@@ -375,6 +548,22 @@
          let items = items.into();
          self.offset = offset;
          self.open = true;
@@ -1622,9 +1751,444 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
          self.list.update(cx, |this, cx| {
              let longest_ix = items
                  .iter()
-diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /private/tmp/claude-501/-Users-santi-Documents-projects-den/b659532e-19dd-4e69-81d3-4a5d9fcea60a/scratchpad/rel/gpui-component-0.7.0/src/input/search.rs vendor/gpui-component/src/input/search.rs
+@@ -397,7 +586,8 @@
+     /// Replace the label highlighter and repaint an open menu.
+     pub(crate) fn set_highlight(
+         &mut self,
+-        highlight: Rc<CompletionHighlighter>,
++        #[allow(dead_code)]
++    highlight: Rc<CompletionHighlighter>,
+         cx: &mut Context<Self>,
+     ) {
+         self.list.update(cx, |list, cx| {
+@@ -408,15 +598,218 @@
+             cx.notify();
+         });
+     }
++    /// (den) Window-coordinate bounds of the word start being completed, read
++    /// inside deferred prepaint (after `InputElement::prepaint`) so the first
++    /// frame after typing `.` already has the exact new caret position.
++    fn anchor_bounds(
++        editor: &Entity<EditorState>,
++        offset: usize,
++        query_len: usize,
++        cx: &App,
++    ) -> Option<Bounds<Pixels>> {
++        let editor = editor.read(cx);
++        let word_start = offset.saturating_sub(query_len);
++        if let Some(bounds) = editor.range_to_bounds(&(word_start..word_start)) {
++            return Some(bounds);
++        }
++        let (cursor_bounds, line_height) = editor.cursor_layout()?;
++        // `cursor_bounds.origin.x` already includes horizontal scroll; `y` does not.
++        let origin = Point::new(
++            cursor_bounds.origin.x,
++            cursor_bounds.origin.y + editor.scroll_offset().y,
++        );
++        Some(Bounds::new(origin, gpui::size(px(0.), line_height)))
++    }
+ }
+ 
++/// (den) Deferred element that lays out and positions the completion menu and
++/// its documentation panel in `prepaint`, after `InputElement::prepaint` has
++/// updated the editor's `last_layout`. Eliminates the 1-frame jump on `.` and
++/// keeps the menu fixed in place when resolved documentation appears.
++struct AnchoredCompletion {
++    menu: WeakEntity<CompletionMenu>,
++    editor: Entity<EditorState>,
++    list: Entity<ListState<ContextMenuDelegate>>,
++    offset: usize,
++    query_len: usize,
++    items_len: usize,
++    documentation: Option<lsp_types::Documentation>,
++}
++
++struct AnchoredCompletionPrepaint {
++    menu: Option<(AnyElement, Bounds<Pixels>)>,
++    doc: Option<(AnyElement, Bounds<Pixels>)>,
++}
++
++impl Element for AnchoredCompletion {
++    type RequestLayoutState = ();
++    type PrepaintState = AnchoredCompletionPrepaint;
++
++    fn id(&self) -> Option<ElementId> {
++        Some("completion-menu-anchor".into())
++    }
++
++    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
++        None
++    }
++
++    fn request_layout(
++        &mut self,
++        _: Option<&gpui::GlobalElementId>,
++        _: Option<&gpui::InspectorElementId>,
++        window: &mut Window,
++        cx: &mut App,
++    ) -> (LayoutId, Self::RequestLayoutState) {
++        let style = Style {
++            position: Position::Absolute,
++            ..Default::default()
++        };
++        (window.request_layout(style, [], cx), ())
++    }
++
++    fn prepaint(
++        &mut self,
++        _: Option<&gpui::GlobalElementId>,
++        _: Option<&gpui::InspectorElementId>,
++        _: Bounds<Pixels>,
++        _: &mut Self::RequestLayoutState,
++        window: &mut Window,
++        cx: &mut App,
++    ) -> Self::PrepaintState {
++        let Some(anchor) =
++            CompletionMenu::anchor_bounds(&self.editor, self.offset, self.query_len, cx)
++        else {
++            return AnchoredCompletionPrepaint {
++                menu: None,
++                doc: None,
++            };
++        };
++
++        let configured_max = self.editor.read(cx).lsp().completion_menu.max_width;
++        let win = window.bounds().size;
++
++        let menu_width = DEFAULT_MENU_WIDTH
++            .min(configured_max)
++            .min((win.width - SNAP_TO_EDGE * 2.).max(px(160.)));
++        let row_h = row_height(cx);
++        let max_list_h = row_h * MAX_VISIBLE_ROWS as f32;
++        let natural_h = row_h * self.items_len.min(MAX_VISIBLE_ROWS) as f32 + px(2.);
++
++        // Align label text directly under the typed word (border + pad + icon + gap).
++        let label_inset = px(1.) + ROW_PAD_X + ICON_SIZE + ICON_GAP;
++        let max_x = (win.width - menu_width - SNAP_TO_EDGE).max(SNAP_TO_EDGE);
++        let abs_x = (anchor.origin.x - label_inset).clamp(SNAP_TO_EDGE, max_x);
++
++        // Flip above the cursor line when near the bottom of the window, as VS Code.
++        let space_below = (win.height - anchor.bottom() - SNAP_TO_EDGE).max(px(0.));
++        let space_above = (anchor.top() - SNAP_TO_EDGE).max(px(0.));
++        let (abs_y, box_h) = if natural_h <= space_below || space_below >= space_above {
++            let h = natural_h.min(space_below).max(row_h + px(2.));
++            (anchor.bottom() + px(1.), h)
++        } else {
++            let h = natural_h.min(space_above).max(row_h + px(2.));
++            (anchor.top() - h - px(1.), h)
++        };
++        let list_h = (box_h - px(2.)).min(max_list_h).max(row_h);
++
++        let mut menu_el = vscode_popover("completion-menu", cx)
++            .debug_selector(|| "completion-menu".into())
++            .w(menu_width)
++            .h(box_h)
++            .overflow_hidden()
++            .child(List::new(&self.list).size_full().max_h(list_h))
++            .into_any_element();
++        let menu_origin = Point::new(abs_x, abs_y);
++        let menu_size = menu_el.layout_as_root(AvailableSpace::min_size(), window, cx);
++        window.with_absolute_element_offset(menu_origin, |window| {
++            menu_el.prepaint(window, cx);
++        });
++        let menu_bounds = Bounds::new(menu_origin, menu_size);
++
++        // Place docs independently beside the menu (right if room, else left),
++        // so appearing/disappearing docs never shift the menu itself.
++        let right_space = win.width - (abs_x + menu_width + POPOVER_GAP) - SNAP_TO_EDGE;
++        let left_space = abs_x - POPOVER_GAP - SNAP_TO_EDGE;
++        let doc = self.documentation.clone().and_then(|documentation| {
++            let (doc_x, doc_w) = if right_space >= px(200.) {
++                (
++                    abs_x + menu_width + POPOVER_GAP,
++                    DOC_MAX_WIDTH.min(right_space),
++                )
++            } else if left_space >= px(200.) {
++                let w = DOC_MAX_WIDTH.min(left_space);
++                (abs_x - w - POPOVER_GAP, w)
++            } else {
++                return None;
++            };
++            let doc_text = match documentation {
++                lsp_types::Documentation::String(s) => s,
++                lsp_types::Documentation::MarkupContent(mc) => mc.value,
++            };
++            let mut doc_el = vscode_popover("completion-doc", cx)
++                .w(doc_w)
++                .max_h(list_h.max(px(180.)))
++                .overflow_y_scroll()
++                .px_2p5()
++                .py_1p5()
++                .font_family(cx.theme().font_family.clone())
++                .text_size(cx.theme().mono_font_size)
++                .child(render_markdown("doc", doc_text, window, cx))
++                .into_any_element();
++            let doc_origin = Point::new(doc_x, abs_y);
++            let doc_size = doc_el.layout_as_root(AvailableSpace::min_size(), window, cx);
++            window.with_absolute_element_offset(doc_origin, |window| {
++                doc_el.prepaint(window, cx);
++            });
++            Some((doc_el, Bounds::new(doc_origin, doc_size)))
++        });
++
++        AnchoredCompletionPrepaint {
++            menu: Some((menu_el, menu_bounds)),
++            doc,
++        }
++    }
++
++    fn paint(
++        &mut self,
++        _: Option<&gpui::GlobalElementId>,
++        _: Option<&gpui::InspectorElementId>,
++        _: Bounds<Pixels>,
++        _: &mut Self::RequestLayoutState,
++        prepaint: &mut Self::PrepaintState,
++        window: &mut Window,
++        cx: &mut App,
++    ) {
++        let Some((menu_el, menu_bounds)) = prepaint.menu.as_mut() else {
++            return;
++        };
++        menu_el.paint(window, cx);
++        let doc_bounds = if let Some((doc_el, doc_bounds)) = prepaint.doc.as_mut() {
++            doc_el.paint(window, cx);
++            Some(*doc_bounds)
++        } else {
++            None
++        };
++        let menu_bounds = *menu_bounds;
++        let menu = self.menu.clone();
++        window.on_mouse_event(move |event: &MouseDownEvent, _, _, cx| {
++            let inside = menu_bounds.contains(&event.position)
++                || doc_bounds.is_some_and(|b| b.contains(&event.position));
++            if !inside {
++                let _ = menu.update(cx, |this, cx| this.dismiss(cx));
++            }
++        });
++    }
++}
++
+ impl Render for CompletionMenu {
+     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+         if !self.open {
+             return Empty.into_any_element();
+         }
+ 
+-        if self.list.read(cx).delegate().items.is_empty() {
++        let items_len = self.list.read(cx).delegate().items.len();
++        if items_len == 0 {
+             self.open = false;
+             return Empty.into_any_element();
+         }
+@@ -424,75 +817,23 @@
+         let Some(editor) = self.editor.upgrade() else {
+             return Empty.into_any_element();
+         };
+-        // The anchor is resolved in the popup's deferred prepaint from the
+-        // input's current-frame geometry; the content below is built there.
+-        let configured_max = editor.read(cx).lsp().completion_menu.max_width;
+-        let list = self.list.clone();
+-        let menu = cx.weak_entity();
+ 
+-        deferred(CaretAnchoredPopup::new(
+-            self.editor.clone(),
+-            move |anchor, window, cx| {
+-                // `anchor` is in window coordinates, from the current frame.
+-                let max_width = configured_max.min(window.bounds().size.width - anchor.x);
+-                let vertical_layout =
+-                    anchor.x + configured_max + POPOVER_GAP + configured_max + POPOVER_GAP
+-                        > window.bounds().size.width;
++        let documentation = self
++            .list
++            .read(cx)
++            .delegate()
++            .selected_item()
++            .and_then(|item| item.documentation.clone());
+ 
+-                let selected_documentation = list
+-                    .read(cx)
+-                    .delegate()
+-                    .selected_item()
+-                    .and_then(|item| item.documentation.clone());
+-
+-                div()
+-                    .flex()
+-                    .flex_row()
+-                    .gap(POPOVER_GAP)
+-                    .items_start()
+-                    .when(vertical_layout, |this| this.flex_col())
+-                    .child(
+-                        editor_popover("completion-menu", cx)
+-                            .popover_style(cx)
+-                            .text_sm()
+-                            // Each virtual row includes the menu's inter-item gap.
+-                            .pb_0p5()
+-                            .test_support()
+-                            .max_w(max_width)
+-                            .min_w(px(120.))
+-                            .child(List::new(&list).max_h(MAX_MENU_HEIGHT)),
+-                    )
+-                    .when_some(selected_documentation, |this, documentation| {
+-                        let mut doc = match documentation {
+-                            lsp_types::Documentation::String(s) => s,
+-                            lsp_types::Documentation::MarkupContent(mc) => mc.value,
+-                        };
+-                        if vertical_layout {
+-                            doc = doc.split("\n").next().unwrap_or_default().to_string();
+-                        }
+-
+-                        this.child(
+-                            div().child(
+-                                editor_popover("completion-menu", cx)
+-                                    .popover_style(cx)
+-                                    .text_sm()
+-                                    .w(configured_max)
+-                                    .px_2()
+-                                    .child(render_markdown("doc", doc, window, cx)),
+-                            ),
+-                        )
+-                    })
+-                    .on_mouse_down_out({
+-                        let menu = menu.clone();
+-                        move |_, _, cx: &mut App| {
+-                            if let Some(menu) = menu.upgrade() {
+-                                menu.update(cx, |menu, cx| menu.dismiss(cx));
+-                            }
+-                        }
+-                    })
+-                    .into_any_element()
+-            },
+-        ))
++        deferred(AnchoredCompletion {
++            menu: cx.entity().downgrade(),
++            editor,
++            list: self.list.clone(),
++            offset: self.offset,
++            query_len: self.query.len(),
++            items_len,
++            documentation,
++        })
+         .with_priority(gpui_base::POPUP_PRIORITY)
+         .into_any_element()
+     }
+diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /Users/santi/.gemini/antigravity-cli/brain/6c0301ce-a4d0-4337-92af-a845b0bf5ea0/scratch/gpui-check/gpui-component-0.12.0/src/input/popovers/hover_popover.rs vendor/gpui-component/src/input/popovers/hover_popover.rs
+--- a/src/input/popovers/hover_popover.rs	2006-07-24 03:21:28
++++ b/src/input/popovers/hover_popover.rs	2026-12-07 10:26:19
+@@ -9,8 +9,11 @@
+ use gpui_base::TestSupportExt as _;
+ 
+ use crate::{
+-    ActiveTheme as _, StyledExt, ThemeStyled as _,
+-    input::{EditorState, popovers::render_markdown},
++    ActiveTheme as _, StyledExt,
++    input::{
++        EditorState,
++        popovers::{render_markdown, vscode_popover},
++    },
+     scroll::ScrollableElement as _,
+ };
+ 
+@@ -155,15 +158,11 @@
+         let max_height = (window.rem_size() * 20.).min(top_space.max(bottom_space));
+ 
+         let mut popover = deferred(
+-            div()
+-                .id("hover-popover-content")
++            // (den) VS Code hover tooltip style: crisp border, readable editor-scale font.
++            vscode_popover("hover-popover-content", cx)
+                 .test_support()
+-                .flex_none()
+-                .occlude()
+                 .font_family(cx.theme().font_family.clone())
+-                .text_sm()
+-                .popover_style(cx)
+-                .shadow_md()
++                .text_size(cx.theme().mono_font_size)
+                 .w(max_width)
+                 .max_h(max_height)
+                 .refine_style(&self.style)
+@@ -175,7 +174,8 @@
+                             div()
+                                 .id("hover-popover-body")
+                                 .test_support()
+-                                .p_2()
++                                .px_2p5()
++                                .py_1p5()
+                                 .child((self.content_builder)(window, cx)),
+                         )
+                         .overflow_y_scrollbar(),
+diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /Users/santi/.gemini/antigravity-cli/brain/6c0301ce-a4d0-4337-92af-a845b0bf5ea0/scratch/gpui-check/gpui-component-0.12.0/src/input/popovers/mod.rs vendor/gpui-component/src/input/popovers/mod.rs
+--- a/src/input/popovers/mod.rs	2006-07-24 03:21:28
++++ b/src/input/popovers/mod.rs	2026-12-07 10:24:49
+@@ -12,7 +12,7 @@
+ 
+ use gpui::{
+     App, Div, ElementId, InteractiveElement as _, SharedString, Stateful, StyleRefinement,
+-    Styled as _, Window, div, rems,
++    Styled as _, Window, div, px, rems, rgb,
+ };
+ 
+ use crate::{
+@@ -26,10 +26,12 @@
+     _: &mut Window,
+     cx: &mut App,
+ ) -> TextView {
++    // (den) Match editor scale for code blocks and UI sans font for prose, like VS Code.
++    let font_size = cx.theme().mono_font_size;
+     TextView::markdown(id, markdown)
+         .style(
+             TextViewStyle::default()
+-                .paragraph_gap(rems(0.5))
++                .paragraph_gap(rems(0.45))
+                 .heading_font_size(|level, rem_size| match level {
+                     1..=3 => rem_size * 1,
+                     4 => rem_size * 0.9,
+@@ -37,11 +39,12 @@
+                 })
+                 .code_block(
+                     StyleRefinement::default()
++                        .font_family(cx.theme().mono_font_family.clone())
+                         .bg(cx.theme().transparent)
+                         .p_0()
+                         .border_0()
+                         .rounded_none()
+-                        .text_size(rems(0.75)),
++                        .text_size(font_size),
+                 ),
+         )
+         // A hover is already one contextual card. Keep fenced signatures
+@@ -65,6 +68,27 @@
+             }
+         })
+         .selectable(true)
++}
++
++/// (den) VS Code Modern floating widget surface: crisp 1 px border, subtle
++/// shadow, `#f3f3f3` light / `#252526` dark surface.
++pub(super) fn vscode_popover(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
++    let dark = cx.theme().mode.is_dark();
++    let (bg, border) = if dark {
++        (rgb(0x252526), rgb(0x454545))
++    } else {
++        (rgb(0xf3f3f3), rgb(0xc8c8c8))
++    };
++    div()
++        .id(id)
++        .flex_none()
++        .occlude()
++        .bg(bg)
++        .text_color(cx.theme().popover_foreground)
++        .border_1()
++        .border_color(border)
++        .rounded(px(5.))
++        .shadow_md()
+ }
+ 
+ pub(super) fn editor_popover(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
+diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /Users/santi/.gemini/antigravity-cli/brain/6c0301ce-a4d0-4337-92af-a845b0bf5ea0/scratch/gpui-check/gpui-component-0.12.0/src/input/search.rs vendor/gpui-component/src/input/search.rs
 --- a/src/input/search.rs	2006-07-24 03:21:28
-+++ b/src/input/search.rs	2026-10-13 09:32:24
++++ b/src/input/search.rs	2026-12-07 10:24:49
 @@ -1,20 +1,22 @@
 +// (den) The find bar as VS Code's (see vendor/README.md); every change
 +// from 0.7.0 is in vendor/patches/gpui-component.patch.
@@ -1654,7 +2218,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
      },
      label::Label,
      v_flex,
-@@ -22,8 +24,47 @@
+@@ -22,6 +24,12 @@
  
  const CONTEXT: &'static str = "SearchPanel";
  
@@ -1664,7 +2228,12 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
 +/// The queries remembered for ↑ and ↓.
 +const HISTORY: usize = 50;
 +
- actions!(input, [Tab]);
+ actions!(
+     input,
+     [
+@@ -33,6 +41,38 @@
+     ]
+ );
  
 +/// (den) What the find bar keeps across editors: its width as dragged, the
 +/// queries searched (the newest last) and its toggles. The app sets it on
@@ -1698,11 +2267,10 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
 +    }
 +}
 +
-+
  #[cfg(test)]
  use gpui_base::input::SearchMatcher;
  
-@@ -58,6 +99,7 @@
+@@ -67,6 +107,7 @@
      }
  }
  
@@ -1710,7 +2278,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
  pub(super) struct SearchPanel<M: crate::input::overlay::OverlayMode> {
      editor: WeakEntity<InputBaseState<M>>,
      search_input: Entity<InputState>,
-@@ -94,8 +136,9 @@
+@@ -109,8 +150,9 @@
          window: &mut Window,
          cx: &mut App,
      ) -> Entity<Self> {
@@ -1722,7 +2290,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
  
          cx.new(|cx| {
              let _subscriptions =
-@@ -150,7 +193,7 @@
+@@ -165,7 +207,7 @@
          self.update_search_query(visible_range_offset, cx);
      }
  
@@ -1731,7 +2299,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
      ///
      /// The `visible_range_offset` is to select the nearest match of the visible range,
      /// it is passed in, because the editor may be borrowed by the caller.
-@@ -160,9 +203,10 @@
+@@ -175,9 +217,10 @@
          cx: &mut Context<Self>,
      ) {
          let query = self.search_input.read(cx).value();
@@ -1743,7 +2311,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
          });
          if let Ok(session) = editor.read_with(cx, |state, _| state.search_session().clone()) {
              self.session = session;
-@@ -175,6 +219,53 @@
+@@ -190,6 +233,53 @@
          cx.notify();
      }
  
@@ -1797,7 +2365,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
      fn replaceable(&self, cx: &App) -> bool {
          self.editor
              .read_with(cx, |editor, _| editor.is_replaceable())
-@@ -191,6 +282,7 @@
+@@ -206,6 +296,7 @@
          window: &mut Window,
          cx: &mut Context<Self>,
      ) {
@@ -1805,7 +2373,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
          self.session.open = false;
          let _ = self.editor.update(cx, |state, cx| {
              state.close_search(cx);
-@@ -201,8 +293,12 @@
+@@ -216,8 +307,12 @@
          cx.notify();
      }
  
@@ -1819,7 +2387,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
              self.prev(window, cx);
          } else {
              self.next(window, cx);
-@@ -269,12 +365,14 @@
+@@ -284,12 +379,14 @@
      }
  
      fn prev(&mut self, _: &mut Window, cx: &mut Context<Self>) {
@@ -1834,7 +2402,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
          let _ = self.editor.update(cx, |state, cx| {
              _ = state.next_search_match(cx);
          });
-@@ -287,6 +385,7 @@
+@@ -302,6 +399,7 @@
              return;
          }
  
@@ -1842,7 +2410,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
          let replacement = self.replace_input.read(cx).value();
          let _ = self.editor.update(cx, |state, cx| {
              _ = state.replace_current_search_match(&replacement, window, cx);
-@@ -300,13 +399,48 @@
+@@ -315,13 +413,48 @@
              return;
          }
  
@@ -1891,7 +2459,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
  impl<M: crate::input::overlay::OverlayMode> Focusable for SearchPanel<M> {
      fn focus_handle(&self, cx: &App) -> FocusHandle {
          self.search_input.read(cx).focus_handle(cx)
-@@ -324,10 +458,15 @@
+@@ -339,10 +472,15 @@
          if !allow_replace {
              self.session.replace_mode = false;
          }
@@ -1908,7 +2476,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
              .track_focus(&self.focus_handle(cx))
              .key_context(CONTEXT)
              .on_action(cx.listener(Self::on_action_enter))
-@@ -335,138 +474,249 @@
+@@ -350,138 +488,249 @@
              .on_action(cx.listener(Self::on_action_tab))
              .on_action(cx.listener(Self::on_action_tab_prev))
              .on_action(cx.listener(Self::on_action_replace))
@@ -2277,7 +2845,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
              .into_any_element()
      }
  }
-@@ -476,11 +726,18 @@
+@@ -491,11 +740,18 @@
      use super::*;
      use ropey::Rope;
  
@@ -2297,7 +2865,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
  
          assert_eq!(matcher.len(), 3);
          let mut matches = matcher.clone();
-@@ -498,7 +755,7 @@
+@@ -513,7 +769,7 @@
          assert_eq!(matches.current_match_index(), 0);
          assert_eq!(matches.next_back(), Some(23..25));
  
@@ -2306,7 +2874,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
          assert_eq!(matcher.len(), 0);
          assert_eq!(matcher.next(), None);
          assert_eq!(matcher.next_back(), None);
-@@ -508,7 +765,7 @@
+@@ -523,7 +779,7 @@
      fn test_search_label() {
          let mut matcher = SearchMatcher::new();
          matcher.update(&Rope::from("Hello 世界 this is a Is test string."));
@@ -2315,7 +2883,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
          assert_eq!(matcher.label(), "1/3");
          matcher.next();
          assert_eq!(matcher.label(), "2/3");
-@@ -517,7 +774,7 @@
+@@ -532,7 +788,7 @@
          matcher.next();
          assert_eq!(matcher.label(), "1/3");
  
@@ -2324,7 +2892,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
          assert_eq!(matcher.label(), "0/0");
      }
  
-@@ -525,7 +782,7 @@
+@@ -540,7 +796,7 @@
      fn test_select_range_start() {
          let mut matcher = SearchMatcher::new();
          matcher.update(&Rope::from(".....aaaaa.....aaaaa.....aaaaa"));
@@ -2333,10 +2901,10 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
          matcher.update_cursor_by_offset(0);
          assert_eq!(matcher.current_match_index(), 0);
  
-diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /private/tmp/claude-501/-Users-santi-Documents-projects-den/b659532e-19dd-4e69-81d3-4a5d9fcea60a/scratchpad/rel/gpui-component-0.7.0/src/menu/context_menu.rs vendor/gpui-component/src/menu/context_menu.rs
+diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /Users/santi/.gemini/antigravity-cli/brain/6c0301ce-a4d0-4337-92af-a845b0bf5ea0/scratch/gpui-check/gpui-component-0.12.0/src/menu/context_menu.rs vendor/gpui-component/src/menu/context_menu.rs
 --- a/src/menu/context_menu.rs	2006-07-24 03:21:28
-+++ b/src/menu/context_menu.rs	2026-10-19 17:07:47
-@@ -128,6 +128,9 @@
++++ b/src/menu/context_menu.rs	2026-12-07 10:26:19
+@@ -179,6 +179,9 @@
      /// the previously rendered frame, where the menu's own element is not yet.
      trigger_focus_handle: Option<FocusHandle>,
      _subscription: Option<Subscription>,
@@ -2346,7 +2914,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
  }
  
  pub struct ContextMenuState {
-@@ -154,6 +157,7 @@
+@@ -206,6 +209,7 @@
                  position: Default::default(),
                  trigger_focus_handle: None,
                  _subscription: None,
@@ -2354,52 +2922,34 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
              })),
          }
      }
-@@ -374,10 +378,6 @@
-         window: &mut Window,
-         cx: &mut App,
-     ) {
--        if let Some(element) = &mut request_layout.element {
--            element.paint(window, cx);
--        }
--
-         // Take the builder before setting up element state to avoid borrow issues
-         let builder = self.menu.clone();
+@@ -534,6 +538,7 @@
+         shared_state.menu_view = None;
+         shared_state.selection_input = None;
+         shared_state._subscription = None;
++        shared_state._popover = None; // (den)
+         shared_state.open = false;
+     }
  
-@@ -407,6 +407,11 @@
-                             }
-                         });
- 
-+                        // (den)
-+                        // The innermost menu is the one shown: not those of
-+                        // the elements around it.
-+                        cx.stop_propagation();
-+
-                         {
-                             let mut shared_state = shared_state.borrow_mut();
-                             // Clear any existing menu view to allow immediate replacement
-@@ -415,6 +420,8 @@
-                             shared_state._subscription = None;
-                             shared_state.position = event.position;
-                             shared_state.open = true;
-+                            shared_state._popover =
-+                                Some(gpui_base::GlobalState::register_deferred_popover(cx)); // (den)
-                         }
- 
-                         // Use defer to build the menu in the next frame, avoiding race conditions
-@@ -445,7 +452,9 @@
-                                     let shared_state = Rc::downgrade(&shared_state);
-                                     move |_, _: &DismissEvent, window, _cx| {
-                                         if let Some(shared_state) = shared_state.upgrade() {
--                                            shared_state.borrow_mut().open = false;
-+                                            let mut shared_state = shared_state.borrow_mut();
-+                                            shared_state.open = false;
-+                                            shared_state._popover = None; // (den)
-                                             window.refresh();
-                                         }
-                                     }
-@@ -464,6 +473,14 @@
-                 });
-             },
+@@ -563,6 +568,8 @@
+                 let mut shared_state = shared_state.borrow_mut();
+                 shared_state.position = position;
+                 shared_state.open = true;
++                shared_state._popover =
++                    Some(gpui_base::GlobalState::register_deferred_popover(cx)); // (den)
+             }
+             let trigger_focus_handle = shared_state.borrow().trigger_focus_handle.clone();
+             menu.update(cx, |menu, cx| {
+@@ -603,6 +610,7 @@
+                     if let Some(shared_state) = shared_state.upgrade() {
+                         let mut state = shared_state.borrow_mut();
+                         state.open = false;
++                        state._popover = None; // (den)
+                         state.selection_input = None;
+                         window.refresh();
+                     }
+@@ -776,6 +784,14 @@
+             received.get(),
+             "Shift+F10 must open the menu, and its item run"
          );
 +
 +        // (den)
@@ -2410,11 +2960,22 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
 +            element.paint(window, cx);
 +        }
      }
- }
  
-diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /private/tmp/claude-501/-Users-santi-Documents-projects-den/b659532e-19dd-4e69-81d3-4a5d9fcea60a/scratchpad/rel/gpui-component-0.7.0/src/native_menu/fallback.rs vendor/gpui-component/src/native_menu/fallback.rs
+     const CONTEXT: &str = "context_menu_test";
+diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /Users/santi/.gemini/antigravity-cli/brain/6c0301ce-a4d0-4337-92af-a845b0bf5ea0/scratch/gpui-check/gpui-component-0.12.0/src/menu/mod.rs vendor/gpui-component/src/menu/mod.rs
+--- a/src/menu/mod.rs	2006-07-24 03:21:28
++++ b/src/menu/mod.rs	2026-12-07 10:48:15
+@@ -10,6 +10,7 @@
+ pub use context_menu::{ContextMenu, ContextMenuExt, ContextMenuState, ShowContextMenu};
+ pub(crate) use context_menu::{KeyboardTrigger, open_from_keyboard};
+ pub use dropdown_menu::DropdownMenu;
++#[allow(unused_imports)]
+ pub(crate) use menu_item::MenuItemElement;
+ pub use popup_menu::{PopupMenu, PopupMenuItem};
+ 
+diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /Users/santi/.gemini/antigravity-cli/brain/6c0301ce-a4d0-4337-92af-a845b0bf5ea0/scratch/gpui-check/gpui-component-0.12.0/src/native_menu/fallback.rs vendor/gpui-component/src/native_menu/fallback.rs
 --- a/src/native_menu/fallback.rs	2006-07-24 03:21:28
-+++ b/src/native_menu/fallback.rs	2026-10-13 09:32:24
++++ b/src/native_menu/fallback.rs	2026-12-07 10:24:09
 @@ -81,6 +81,7 @@
                      checked,
                      icon: Some(icon),
@@ -2428,12 +2989,12 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
                      icon: None,
                      action: Some(action),
 +                    .. // (den) key
-                 } => menu.menu_with_check_and_disabled(label, checked, action, disabled),
-                 NativeMenuItem::Item { action: None, .. } => menu,
-                 NativeMenuItem::Submenu {
-diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /private/tmp/claude-501/-Users-santi-Documents-projects-den/b659532e-19dd-4e69-81d3-4a5d9fcea60a/scratchpad/rel/gpui-component-0.7.0/src/native_menu/macos.rs vendor/gpui-component/src/native_menu/macos.rs
+                 } => menu.item(
+                     PopupMenuItem::new(label)
+                         .action(action)
+diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /Users/santi/.gemini/antigravity-cli/brain/6c0301ce-a4d0-4337-92af-a845b0bf5ea0/scratch/gpui-check/gpui-component-0.12.0/src/native_menu/macos.rs vendor/gpui-component/src/native_menu/macos.rs
 --- a/src/native_menu/macos.rs	2006-07-24 03:21:28
-+++ b/src/native_menu/macos.rs	2026-10-13 09:32:24
++++ b/src/native_menu/macos.rs	2026-12-07 10:21:21
 @@ -2,11 +2,11 @@
  
  use std::{cell::Cell, sync::Arc};
@@ -2518,9 +3079,9 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
  }
  
  fn ns_image_for_icon(
-diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /private/tmp/claude-501/-Users-santi-Documents-projects-den/b659532e-19dd-4e69-81d3-4a5d9fcea60a/scratchpad/rel/gpui-component-0.7.0/src/native_menu/mod.rs vendor/gpui-component/src/native_menu/mod.rs
+diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /Users/santi/.gemini/antigravity-cli/brain/6c0301ce-a4d0-4337-92af-a845b0bf5ea0/scratch/gpui-check/gpui-component-0.12.0/src/native_menu/mod.rs vendor/gpui-component/src/native_menu/mod.rs
 --- a/src/native_menu/mod.rs	2006-07-24 03:21:28
-+++ b/src/native_menu/mod.rs	2026-10-13 09:32:24
++++ b/src/native_menu/mod.rs	2026-12-07 10:21:21
 @@ -30,7 +30,7 @@
  
  #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -2547,7 +3108,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
          });
          self
      }
-@@ -202,15 +205,19 @@
+@@ -215,15 +218,19 @@
          if self.items.is_empty() {
              return;
          }
@@ -2569,7 +3130,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
                  cx.asset_source().clone(),
                  position,
                  cx.theme().is_dark(),
-@@ -219,10 +226,43 @@
+@@ -232,10 +239,43 @@
              );
          }
          #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -2614,7 +3175,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
  #[cfg(any(target_os = "macos", target_os = "windows"))]
  pub(super) fn resolve_icon_image(
      icon: &Icon,
-@@ -341,6 +381,7 @@
+@@ -361,6 +401,7 @@
                      checked,
                      icon: None,
                      action: Some(action),
@@ -2622,7 +3183,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
                  }),
                  gpui::MenuItem::Submenu(submenu) => native.items.push(NativeMenuItem::Submenu {
                      label: submenu.name.clone(),
-@@ -376,6 +417,7 @@
+@@ -396,6 +437,7 @@
              checked,
              icon: Some(icon),
              action: Some(_),
@@ -2630,7 +3191,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
          } = &menu.items[0]
          else {
              panic!("expected an actionable item with an icon");
-@@ -403,6 +445,7 @@
+@@ -423,6 +465,7 @@
              checked,
              icon: Some(icon),
              action: Some(_),
@@ -2638,9 +3199,9 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
          } = &menu.items[0]
          else {
              panic!("expected a disabled actionable item with an icon");
-diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /private/tmp/claude-501/-Users-santi-Documents-projects-den/b659532e-19dd-4e69-81d3-4a5d9fcea60a/scratchpad/rel/gpui-component-0.7.0/src/native_menu/windows.rs vendor/gpui-component/src/native_menu/windows.rs
+diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /Users/santi/.gemini/antigravity-cli/brain/6c0301ce-a4d0-4337-92af-a845b0bf5ea0/scratch/gpui-check/gpui-component-0.12.0/src/native_menu/windows.rs vendor/gpui-component/src/native_menu/windows.rs
 --- a/src/native_menu/windows.rs	2006-07-24 03:21:28
-+++ b/src/native_menu/windows.rs	2026-10-13 09:32:24
++++ b/src/native_menu/windows.rs	2026-12-07 10:21:21
 @@ -218,6 +218,7 @@
                  checked,
                  icon,
@@ -2662,9 +3223,9 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
                  let wide: Vec<u16> = label.encode_utf16().chain(std::iter::once(0)).collect();
                  // Actionable, enabled items get an id; others use 0.
                  let id = match action {
-diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /private/tmp/claude-501/-Users-santi-Documents-projects-den/b659532e-19dd-4e69-81d3-4a5d9fcea60a/scratchpad/rel/gpui-component-0.7.0/src/text/compat.rs vendor/gpui-component/src/text/compat.rs
+diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /Users/santi/.gemini/antigravity-cli/brain/6c0301ce-a4d0-4337-92af-a845b0bf5ea0/scratch/gpui-check/gpui-component-0.12.0/src/text/compat.rs vendor/gpui-component/src/text/compat.rs
 --- a/src/text/compat.rs	2006-07-24 03:21:28
-+++ b/src/text/compat.rs	2026-10-03 08:58:23
++++ b/src/text/compat.rs	2026-12-07 10:21:21
 @@ -64,6 +64,14 @@
              stream_fade: None,
          }
@@ -2680,10 +3241,10 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
      /// Creates a text view that parses `text` as Markdown.
      pub fn markdown(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Self {
          let id = id.into();
-diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /private/tmp/claude-501/-Users-santi-Documents-projects-den/b659532e-19dd-4e69-81d3-4a5d9fcea60a/scratchpad/rel/gpui-component-0.7.0/src/tooltip.rs vendor/gpui-component/src/tooltip.rs
+diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /Users/santi/.gemini/antigravity-cli/brain/6c0301ce-a4d0-4337-92af-a845b0bf5ea0/scratch/gpui-check/gpui-component-0.12.0/src/tooltip.rs vendor/gpui-component/src/tooltip.rs
 --- a/src/tooltip.rs	2006-07-24 03:21:28
-+++ b/src/tooltip.rs	2026-10-13 09:32:24
-@@ -91,6 +91,12 @@
++++ b/src/tooltip.rs	2026-12-07 10:21:21
+@@ -97,6 +97,12 @@
  }
  impl Render for Tooltip {
      fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2696,7 +3257,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
          let key_binding = if let Some(key_binding) = &self.key_binding {
              Some(key_binding.clone())
          } else {
-@@ -140,6 +146,7 @@
+@@ -153,6 +159,7 @@
                      )
                  }),
          )

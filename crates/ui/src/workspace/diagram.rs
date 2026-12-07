@@ -680,8 +680,8 @@ fn layout(d: &Diagram) -> Layout {
         return first;
     }
     let mut rows: HashMap<usize, Vec<usize>> = HashMap::new();
-    for v in 0..n {
-        rows.entry(first.ranks[v]).or_default().push(v);
+    for (v, &rank) in first.ranks.iter().enumerate().take(n) {
+        rows.entry(rank).or_default().push(v);
     }
     for row in rows.values_mut() {
         row.sort_by(|&a, &b| first.centers[a].0.total_cmp(&first.centers[b].0));

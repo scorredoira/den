@@ -79,6 +79,8 @@ pub type TermId = u64;
     Completion
     SignatureHelp
     Symbols
+    Warm
+    Hover
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] pub struct LspSignature {
     pub label: String
@@ -191,6 +193,7 @@ pub type TermId = u64;
     Agents(Vec<AgentInfo>)
     Graph(Vec<GraphCommit>)
     Renamed { server: Option<String>, text: Option<String>, files: usize, changes: usize }
+    Hover(Option<String>)
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] pub struct GraphCommit {
     pub hash: String

@@ -26,6 +26,6 @@ pub fn init(cx: &mut App) {
 }
 
 /// Shortcut in a terminal's context.
-fn terminal_key(keys: &str, action: impl gpui_kit::Action) -> KeyBinding {
+fn terminal_key(keys: &'static str, action: impl gpui_kit::Action) -> KeyBinding {
     KeyBinding::new(keys, action, Some("Terminal"))
 }

@@ -21,7 +21,7 @@ actions!(
 pub fn keymap() -> Vec<KeyBinding> {
     let context = Some("CodeEditor > Input");
     vec![
-        KeyBinding::new("secondary-d", SelectNextOccurrence, context),
+        KeyBinding::new(crate::shortcuts::mac_or("cmd-d", "ctrl-d"), SelectNextOccurrence, context),
         #[cfg(target_os = "macos")]
         KeyBinding::new("cmd-alt-up", input::AddCursorAbove, context),
         #[cfg(target_os = "macos")]

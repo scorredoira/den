@@ -365,6 +365,8 @@ struct Lsp {
     signature: Option<SignatureHint>,
     signature_at: Option<Position>,
     signature_task: Task<()>,
+    /// The file last sent to `LspOp::Warm` on the current agent connection.
+    warmed: Option<PathBuf>,
     /// The last F12 or Shift-F12, and the search for the word when there's
     /// no language server: a new one drops them, so a slow answer doesn't
     /// move the cursor or replace the References after a newer one.
@@ -378,6 +380,7 @@ impl Default for Lsp {
             signature: None,
             signature_at: None,
             signature_task: Task::ready(()),
+            warmed: None,
             request: Task::ready(()),
             word_search: Task::ready(()),
         }
@@ -1063,6 +1066,7 @@ impl Workspace {
     /// tree, panels and terminals carry on with it, and open files are reread.
     pub fn set_client(&mut self, client: Arc<Client>, window: &mut Window, cx: &mut Context<Self>) {
         self.client = Some(client.clone());
+        self.lsp.warmed = None;
         // Whatever failed with the lost connection ("Couldn't open terminal")
         // is retried with this one.
         self.message = None;

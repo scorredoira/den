@@ -697,7 +697,7 @@ impl Debugger {
                     }
                 });
                 let scrolled = entity.clone();
-                window.on_mouse_event(move |event: &ScrollWheelEvent, phase, _, cx| {
+                window.on_mouse_event(move |event: &ScrollEvent, phase, _, cx| {
                     if phase.bubble() && !bounds.contains(&event.position) {
                         scrolled.update(cx, |this, cx| this.clear_hover(cx)).ok();
                     }
@@ -717,7 +717,7 @@ impl Debugger {
                         .relative()
                         .occlude()
                         // the card scrolls first; what it doesn't use stops here
-                        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                        .on_scroll(|_, _, cx| cx.stop_propagation())
                         .min_w(px(260.))
                         .max_w(px(640.))
                         .bg(theme.popover)

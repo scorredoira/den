@@ -115,14 +115,6 @@ pub struct Prepaint {
     marked: Option<ShapedLine>,
 }
 
-impl IntoElement for TerminalElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for TerminalElement {
     type RequestLayoutState = ();
     type PrepaintState = Prepaint;

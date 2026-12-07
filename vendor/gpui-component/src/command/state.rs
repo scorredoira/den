@@ -1,3 +1,5 @@
+use gpui_base::A11yDisabledExt as _;
+use gpui_base::LogicalStyledExt as _;
 use gpui_base::TestSupportExt as _;
 use std::rc::Rc;
 
@@ -11,7 +13,7 @@ use gpui::{
 use rust_i18n::t;
 
 use crate::{
-    ActiveTheme as _, ElementExt as _, Icon, IconName, IndexPath, StyledExt as _,
+    ActiveTheme as _, ElementExt as _, Icon, IconName, IndexPath, Sizable as _, StyledExt as _,
     VirtualListScrollHandle,
     actions::{Cancel, Confirm, SelectDown, SelectUp},
     command::{
@@ -39,6 +41,7 @@ pub(crate) struct CommandModel {
     pub(crate) entries: Vec<CommandEntry>,
     pub(crate) searchable: bool,
     pub(crate) filterable: bool,
+    pub(crate) highlight_matches: bool,
     pub(crate) on_query: Option<Rc<OnQuery>>,
     pub(crate) on_select: Option<Rc<OnIndex>>,
     pub(crate) on_confirm: Option<Rc<OnIndex>>,
@@ -51,6 +54,7 @@ impl Default for CommandModel {
             entries: Vec::new(),
             searchable: true,
             filterable: true,
+            highlight_matches: false,
             on_query: None,
             on_select: None,
             on_confirm: None,
@@ -334,6 +338,16 @@ impl CommandState {
             true
         } else {
             item.matches(query)
+        }
+    }
+
+    /// The query the rows highlight in their labels: the one the palette
+    /// filtered by when `highlight_matches` is on, or none.
+    fn highlighted_query(&self) -> &str {
+        if self.model.highlight_matches && self.model.searchable && self.model.filterable {
+            self.applied_query.trim()
+        } else {
+            ""
         }
     }
 
@@ -700,9 +714,28 @@ impl CommandState {
         });
     }
 
+    /// Row corner radius, concentric with the frame: the list's `p_1` (plus the
+    /// border when bordered) sits between a row and the frame's corner. A
+    /// borderless command without its own radius keeps the theme radius, since
+    /// its frame belongs to the host.
+    fn item_radius(&self, window: &Window, cx: &App) -> Pixels {
+        let theme = cx.theme();
+        let rem_size = window.rem_size();
+        let own_radius = self.options.style.corner_radii.top_left;
+        let (outer, border) = match (self.options.bordered, own_radius) {
+            (true, radius) => (
+                radius.map_or(theme.radius_lg, |r| r.to_pixels(rem_size)),
+                px(1.),
+            ),
+            (false, Some(radius)) => (radius.to_pixels(rem_size), px(0.)),
+            (false, None) => return theme.radius,
+        };
+        (outer - rem_size * 0.25 - border).max(px(0.))
+    }
+
     /// The frame every item row shares, so that the measured height matches the
     /// rendered one.
-    fn item_row(&self, selected: bool, cx: &App) -> gpui::Div {
+    fn item_row(&self, selected: bool, window: &Window, cx: &App) -> gpui::Div {
         div()
             .flex()
             .flex_row()
@@ -712,7 +745,7 @@ impl CommandState {
             .px_2()
             .py_1p5()
             .text_sm()
-            .rounded(cx.theme().radius)
+            .rounded(self.item_radius(window, cx))
             .when(selected, |this| {
                 this.bg(cx.theme().accent)
                     .text_color(cx.theme().accent_foreground)
@@ -814,20 +847,32 @@ impl CommandState {
         let content = match &item.content {
             Some(render) => render(window, cx),
             None => h_flex()
+                .flex_row_dir(cx)
                 .flex_1()
                 .gap_2()
                 .items_center()
                 .when_some(item.icon.clone(), |this, icon| {
                     this.child(icon.size_4().text_color(icon_color))
                 })
-                .when_some(item.label_text().cloned(), |this, label| this.child(label))
+                .when_some(item.label_text().cloned(), |this, label| {
+                    this.child(crate::label::highlight_matches(
+                        label,
+                        self.highlighted_query(),
+                        cx,
+                    ))
+                })
                 .into_any_element(),
         };
 
-        self.item_row(selected, cx)
+        self.item_row(selected, window, cx)
             .id(self.matched[matched_ix].index_path)
             .test_support()
             .role(Role::ListBoxOption)
+            // The row's text is drawn by a child that isn't an accessibility
+            // node, so the row names itself.
+            .when_some(item.label_text().cloned(), |this, label| {
+                this.aria_label(label)
+            })
             .aria_selected(selected)
             .when(disabled, |this| this.text_color(muted_foreground))
             .when(!disabled, |this| {
@@ -843,13 +888,16 @@ impl CommandState {
             })
             .child(content)
             .map(|this| match binding {
-                Some(binding) => this.child(binding.ml_auto()),
+                Some(binding) => this.child(binding.ms(gpui::Length::Auto, cx)),
                 // The binding owns the trailing slot, so only an item without
                 // one can show its check there.
                 None => this.when(item.checked, |this| {
-                    this.child(crate::Sizable::xsmall(Icon::new(IconName::Check).ml_auto()))
+                    this.child(crate::Sizable::xsmall(
+                        Icon::new(IconName::Check).ms(gpui::Length::Auto, cx),
+                    ))
                 }),
             })
+            .a11y_disabled(disabled)
             .into_any_element()
     }
 
@@ -930,6 +978,7 @@ impl Render for CommandState {
                         .border_color(cx.theme().border)
                         .child(
                             Input::new(&self.query_input)
+                                .with_size(self.options.size)
                                 .prefix(
                                     Icon::new(IconName::Search)
                                         .text_color(cx.theme().muted_foreground),
@@ -948,8 +997,9 @@ impl Render for CommandState {
                     // The rows carry their inset on the virtual list itself so
                     // that a mid-scroll clip edge sits flush against the
                     // surrounding dividers; only the empty slot needs the
-                    // container padding.
-                    .when(rows_count == 0, |this| this.p_1())
+                    // container padding, and only while it is shown, so a
+                    // loading list leaves no blank strip under the query.
+                    .when(rows_count == 0 && !self.loading, |this| this.p_1())
                     .on_prepaint({
                         let measure_state = command_state.clone();
                         move |bounds, window, cx| {
@@ -1009,7 +1059,17 @@ impl Render for CommandState {
                             // list edge.
                             .p_1()
                             .with_sizing_behavior(ListSizingBehavior::Infer)
-                            .track_scroll(&self.scroll_handle),
+                            .track_scroll(&self.scroll_handle)
+                            .map(|list| {
+                                gpui_base::ScrollBounce::new(
+                                    "command-scroll-bounce",
+                                    &self.scroll_handle,
+                                    list,
+                                )
+                                .when_some(self.options.scroll_bounce, |bounce, on| {
+                                    bounce.enabled(on)
+                                })
+                            }),
                         )
                         .child(Scrollbar::vertical(&self.scroll_handle))
                     }),
@@ -1551,6 +1611,56 @@ mod tests {
                     0,
                 );
                 assert!(matches!(state.rows.first(), Some(CommandRow::Heading(_))));
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn rows_highlight_the_query_the_palette_filtered_by(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let cx = cx.add_empty_window();
+
+        cx.update(|window, cx| {
+            let plain = cx.new(|cx| command_state(window, cx, suggestion_entries()));
+            plain.update(cx, |state, cx| {
+                state.set_query("cal", window, cx);
+                assert_eq!(state.highlighted_query(), "");
+            });
+
+            let state = cx.new(|cx| {
+                let mut state = CommandState::new(window, cx);
+                state.install_model(
+                    CommandModel {
+                        entries: suggestion_entries(),
+                        highlight_matches: true,
+                        ..CommandModel::default()
+                    },
+                    cx,
+                );
+                state
+            });
+            state.update(cx, |state, cx| {
+                assert_eq!(state.highlighted_query(), "");
+                state.set_query(" cal ", window, cx);
+                assert_eq!(state.highlighted_query(), "cal");
+            });
+
+            let host_filtered = cx.new(|cx| {
+                let mut state = CommandState::new(window, cx);
+                state.install_model(
+                    CommandModel {
+                        entries: suggestion_entries(),
+                        filterable: false,
+                        highlight_matches: true,
+                        ..CommandModel::default()
+                    },
+                    cx,
+                );
+                state
+            });
+            host_filtered.update(cx, |state, cx| {
+                state.set_query("cal", window, cx);
+                assert_eq!(state.highlighted_query(), "");
             });
         });
     }

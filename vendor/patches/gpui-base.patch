@@ -1,20 +1,29 @@
-diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok gpui-base-0.7.0/Cargo.toml vendor/gpui-base/Cargo.toml
+diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /Users/santi/.gemini/antigravity-cli/brain/6c0301ce-a4d0-4337-92af-a845b0bf5ea0/scratch/gpui-check/gpui-base-0.12.0/Cargo.toml vendor/gpui-base/Cargo.toml
 --- a/Cargo.toml	2006-07-24 03:21:28
-+++ b/Cargo.toml	2026-10-13 09:32:24
-@@ -43,27 +43,12 @@
- ]
- test-support = ["gpui/test-support"]
- 
-+# (den) The [[test]] and [[bench]] entries are dropped, and aho-corasick
-+# (search matches with regex instead).
- [lib]
- name = "gpui_base"
++++ b/Cargo.toml	2026-12-07 10:21:11
+@@ -56,39 +56,6 @@
  path = "src/lib.rs"
  doctest = false
+ 
+-[[test]]
+-name = "block_surface"
+-path = "tests/block_surface.rs"
 -
 -[[test]]
 -name = "element_ext"
 -path = "tests/element_ext.rs"
+-
+-[[test]]
+-name = "html_paragraph_ids"
+-path = "tests/html_paragraph_ids.rs"
+-
+-[[test]]
+-name = "selection_focus"
+-path = "tests/selection_focus.rs"
+-
+-[[test]]
+-name = "text_host"
+-path = "tests/text_host.rs"
 -
 -[[bench]]
 -name = "motion"
@@ -28,22 +37,14 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
 -
 -[dependencies.aho-corasick]
 -version = "1.1.3"
- 
+-
  [dependencies.anyhow]
  version = "1"
-diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok gpui-base-0.7.0/src/input/base/element.rs vendor/gpui-base/src/input/base/element.rs
+ 
+diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /Users/santi/.gemini/antigravity-cli/brain/6c0301ce-a4d0-4337-92af-a845b0bf5ea0/scratch/gpui-check/gpui-base-0.12.0/src/input/base/element.rs vendor/gpui-base/src/input/base/element.rs
 --- a/src/input/base/element.rs	2006-07-24 03:21:28
-+++ b/src/input/base/element.rs	2026-10-13 09:32:24
-@@ -2,7 +2,7 @@
- use gpui::Corners;
- use gpui::Half;
- use gpui::{
--    AnyElement, App, Bounds, Edges, Element, ElementId, ElementInputHandler, Entity,
-+    AnyElement, App, Bounds, ContentMask, Edges, Element, ElementId, ElementInputHandler, Entity, // (den) ContentMask
-     GlobalElementId,
- };
- use gpui::{
-@@ -49,6 +49,8 @@
++++ b/src/input/base/element.rs	2026-12-07 10:36:18
+@@ -59,6 +59,8 @@
  const BOTTOM_MARGIN_ROWS: usize = 3;
  pub(super) const RIGHT_MARGIN: Pixels = px(10.);
  pub(super) const LINE_NUMBER_RIGHT_MARGIN: Pixels = px(6.);
@@ -51,24 +52,8 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
 +const GUTTER_COLUMN_WIDTH: Pixels = px(16.);
  const FOLD_ICON_WIDTH: Pixels = px(14.);
  const FOLD_ICON_HITBOX_WIDTH: Pixels = px(18.);
- const MAX_HIGHLIGHT_LINE_LENGTH: usize = 10_000;
-@@ -138,6 +140,7 @@
-     layout: EditorScrollbarLayout,
-     cursor_scroll_offset: Point<Pixels>,
-     soft_wrap: bool,
-+    line_height: Pixels, // (den)
- }
- 
- impl EditorScrollbarSnapshot {
-@@ -157,6 +160,7 @@
-             ),
-             cursor_scroll_offset,
-             soft_wrap: state.soft_wrap,
-+            line_height: last_layout.line_height, // (den)
-         }
-     }
- }
-@@ -195,11 +199,12 @@
+ /// The side of a line decoration's gutter icon, as a fraction of the line height.
+@@ -413,17 +415,40 @@
  
  pub(super) struct EditorScrollbar<M: InputModeKind> {
      state: Entity<InputBaseState<M>>,
@@ -79,10 +64,6 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
      pub(super) fn new(state: Entity<InputBaseState<M>>) -> Self {
 -        Self { state }
 +        Self { state, snapshot: None }
-     }
- }
- 
-@@ -211,9 +216,27 @@
      }
  }
  
@@ -106,20 +87,23 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
 +
  impl<M: InputModeKind> Element for EditorScrollbar<M> {
      type RequestLayoutState = ();
--    type PrepaintState = Option<AnyElement>;
-+    type PrepaintState = (Vec<(Bounds<Pixels>, Hsla, Pixels)>, Option<AnyElement>);
+-    type PrepaintState = (Vec<PaintQuad>, Option<AnyElement>);
++    type PrepaintState = (
++        Vec<PaintQuad>,
++        Vec<(Bounds<Pixels>, Hsla, Pixels)>,
++        Option<AnyElement>,
++    );
  
      fn id(&self) -> Option<ElementId> {
          Some("editor-scrollbar".into())
-@@ -248,9 +271,28 @@
-         cx: &mut App,
+@@ -459,8 +484,27 @@
      ) -> Self::PrepaintState {
          let state = self.state.read(cx);
-+        // (den) The scrollbar's marks, laid out with the snapshot kept for paint.
          let Some(snapshot) = state.editor_scrollbar_snapshot.get() else {
--            return None;
-+            return (Vec::new(), None);
+-            return (Vec::new(), None);
++            return (Vec::new(), Vec::new(), None);
          };
++        // (den) The scrollbar's marks, laid out with the snapshot kept for paint.
 +        self.snapshot = Some(snapshot);
 +        let line_height = snapshot.line_height;
 +        let marks = state
@@ -138,24 +122,24 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
 +                (bounds, mark.color, line_height * (first + last + 1) as f32 / 2.)
 +            })
 +            .collect();
+         // Marks follow the track the theme gives the scrollbar.
+         let ruler = layout_overview_ruler(state, &snapshot, Scrollbar::themed_track_width(cx));
          let scroll_handle = state.scroll_handle.clone();
- 
-         if scroll_handle.offset() != snapshot.cursor_scroll_offset {
-@@ -272,7 +314,7 @@
+@@ -511,7 +555,7 @@
              window,
              cx,
          );
--        Some(scrollbar)
-+        (marks, Some(scrollbar))
+-        (ruler, Some(scrollbar))
++        (ruler, marks, Some(scrollbar))
      }
  
      fn paint(
-@@ -285,7 +327,55 @@
-         window: &mut Window,
-         cx: &mut App,
-     ) {
--        if let Some(scrollbar) = prepaint.as_mut() {
-+        let (marks, scrollbar) = prepaint;
+@@ -529,7 +573,58 @@
+         for mark in std::mem::take(&mut prepaint.0) {
+             window.paint_quad(mark);
+         }
+-        if let Some(scrollbar) = prepaint.1.as_mut() {
++        let marks = &prepaint.1;
 +        for (bounds, color, _) in marks.iter() {
 +            window.paint_quad(fill(*bounds, *color));
 +        }
@@ -183,12 +167,16 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
 +                    return;
 +                }
 +                let distance = |bounds: &Bounds<Pixels>| {
-+                    (bounds.top() - position.y).max(position.y - bounds.bottom()).max(px(0.))
++                    (bounds.top() - position.y)
++                        .max(position.y - bounds.bottom())
++                        .max(px(0.))
 +                };
 +                let Some((_, center)) = targets
 +                    .iter()
 +                    .filter(|(bounds, _)| distance(bounds) <= SLACK)
-+                    .min_by(|a, b| f32::from(distance(&a.0)).total_cmp(&f32::from(distance(&b.0))))
++                    .min_by(|a, b| {
++                        f32::from(distance(&a.0)).total_cmp(&f32::from(distance(&b.0)))
++                    })
 +                else {
 +                    return;
 +                };
@@ -198,16 +186,15 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
 +                state.update(cx, |state, cx| {
 +                    let mut offset = state.scroll_handle.offset();
 +                    offset.y = -top;
-+                    state.scroll_handle.set_offset(offset);
-+                    cx.notify();
++                    state.set_scroll_offset(offset, cx);
 +                });
 +            });
 +        }
-+        if let Some(scrollbar) = scrollbar.as_mut() {
++        if let Some(scrollbar) = prepaint.2.as_mut() {
              scrollbar.paint(window, cx);
          }
      }
-@@ -781,6 +871,128 @@
+@@ -1639,6 +1734,128 @@
          (!corners.is_empty()).then_some(corners)
      }
  
@@ -336,14 +323,18 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
      fn layout_range_decorations(
          &self,
          last_layout: &LastLayout,
-@@ -1081,7 +1293,17 @@
-         let total_lines = text.lines_len();
+@@ -1939,11 +2156,21 @@
+     ) -> (Pixels, Pixels) {
          // Reserve three digits for small documents, then follow the actual
          // line count up to seven digits.
--        let line_number_len = line_number_len(total_lines);
-+        let mut line_number_len = line_number_len(total_lines);
+-        let line_number_len = if state.mode.line_number() {
++        let mut line_number_len = if state.mode.line_number() {
+             line_number_len(text.lines_len())
+         } else {
+             0
+         };
 +        // (den) Labels of their own: as wide as the widest.
-+        if !state.line_styles.is_empty() {
++        if state.mode.line_number() && !state.line_styles.is_empty() {
 +            line_number_len = state
 +                .line_styles
 +                .iter()
@@ -352,10 +343,10 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
 +                .unwrap_or(0)
 +                .max(1);
 +        }
- 
-         let mut line_number_width = if state.mode.line_number() {
-             let empty_line_number = window.text_system().shape_line(
-@@ -1110,6 +1332,11 @@
+         let (number_width, gap) =
+             self.line_number_renderer
+                 .measure_line_numbers(line_number_len, style, window);
+@@ -1961,6 +2188,11 @@
              line_number_width += FOLD_ICON_HITBOX_WIDTH
          }
  
@@ -364,10 +355,10 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
 +            line_number_width += GUTTER_COLUMN_WIDTH
 +        }
 +
-         (line_number_width, line_number_len)
-     }
- 
-@@ -2491,6 +2718,35 @@
+         (
+             line_number_width + Self::gutter_decorations_width(state),
+             gap,
+@@ -3861,6 +4093,38 @@
          }
  
          let line_height = window.line_height();
@@ -392,58 +383,72 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
 +                    let top = -offset.y / line_height;
 +                    if rows > 2. && display_row >= top + margin && display_row + 1. + margin <= top + rows {
 +                        state.deferred_scroll_offset = Some(point(x, offset.y));
++                        state.deferred_scroll_y_f64 = Some(f64::from(f32::from(offset.y)));
 +                        return;
 +                    }
 +                }
 +                let last_top = (state.display_map.wrap_row_count() as f32 - rows + 1.).max(0.);
 +                let top = (display_row - rows * reveal.at).round().clamp(0., last_top);
-+                state.deferred_scroll_offset = Some(point(x, -(line_height * top)));
++                let y = -(line_height * top);
++                state.deferred_scroll_offset = Some(point(x, y));
++                state.deferred_scroll_y_f64 = Some(f64::from(f32::from(y)));
 +            });
 +        }
          let token_elements = self.measure_tokens(
-             (bounds.size.width - line_number_width - RIGHT_MARGIN).max(px(1.)),
+             (text_width - RIGHT_MARGIN).max(px(1.)),
              line_height,
-@@ -2806,18 +3062,31 @@
-                 .iter()
-                 .zip(last_layout.visible_buffer_lines.iter())
-             {
--                let line_no: SharedString = format!(
--                    "{:>width$}",
+@@ -4323,13 +4587,27 @@
+                     &other_line_style
+                 };
+ 
+-                let line_no = self.line_number_renderer.shape_line_number(
 -                    displayed_line_number(buffer_line + 1),
--                    width = line_number_len
--                )
-+                let line_no: SharedString = if state.line_styles.is_empty() {
-+                    format!(
-+                        "{:>width$}",
+-                    is_active,
+-                    number_style,
+-                    window,
+-                    cx,
+-                );
++                let line_no = if state.line_styles.is_empty() {
++                    self.line_number_renderer.shape_line_number(
 +                        displayed_line_number(buffer_line + 1),
-+                        width = line_number_len
++                        is_active,
++                        number_style,
++                        window,
++                        cx,
 +                    )
 +                } else {
 +                    // (den)
-+                    let label = state
++                    let label: SharedString = state
 +                        .line_styles
 +                        .get(buffer_line)
 +                        .and_then(|style| style.number.as_deref())
-+                        .unwrap_or("");
-+                    format!("{label:>line_number_len$}")
-+                }
-                 .into();
++                        .unwrap_or("")
++                        .to_string()
++                        .into();
++                    let font_size = number_style.font_size.to_pixels(window.rem_size());
++                    let runs = [number_style.to_run(label.len())];
++                    window.text_system().shape_line(label, font_size, &runs, None)
++                };
+                 line_numbers.push((line_no, line.wrapped_lines.len()));
+             }
+             Some(line_numbers)
+@@ -4466,6 +4744,15 @@
+             state.update_scroll_offset_parts(cursor_scroll_offset.x, final_scroll_y_f64, cx);
+             state.deferred_scroll_offset = None;
+             state.deferred_scroll_y_f64 = None;
++            // (den) The scrollbar moves the offset without notifying.
++            let offset = state.scroll_handle.offset();
++            if state
++                .painted_scroll_offset
++                .replace(offset)
++                .is_some_and(|painted| painted != offset)
++            {
++                cx.notify();
++            }
  
--                let runs = if current_row == Some(buffer_line) {
--                    &current_line_runs
-+                let mut runs = if current_row == Some(buffer_line) {
-+                    current_line_runs.clone()
-                 } else {
--                    &other_line_runs
-+                    other_line_runs.clone()
-                 };
-+                // (den) A label's width is in characters and a run's length
-+                // in bytes: they differ with a label like `12−`.
-+                runs[0].len = line_no.len();
- 
-                 let mut sub_lines: SmallVec<[ShapedLine; 1]> = SmallVec::new();
-                 sub_lines.push(
-@@ -2948,6 +3217,14 @@
+             // Layout consumers need changed geometry, not another notification
+             // for every paint of an unchanged input.
+@@ -4611,6 +4898,14 @@
              }
          }
  
@@ -458,57 +463,66 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
          // Keep scrollbar offset always be positive，Start from the left position
          let scroll_offset = if text_align == TextAlign::Right {
              (prepaint.scroll_size.width - prepaint.bounds.size.width).max(px(0.))
-@@ -3134,12 +3411,29 @@
-             );
-             window.paint_quad(fill(gutter_bounds, gutter_bg));
+@@ -4685,12 +4980,17 @@
+                     s: 0.1,
+                     ..editor_style.selection
+                 };
++                // (den) VS Code orange search match highlight (`#ea5c00`).
++                let search_match: Hsla = gpui::rgb(0xea5c00).into();
++                let search_match_bg = search_match.opacity(0.28);
++                let search_match_active = search_match.opacity(0.45);
+                 for (path, is_active) in prepaint.search_match_paths.iter() {
+-                    window.paint_path(path.clone(), secondary_selection);
+-
+-                    if *is_active {
+-                        window.paint_path(path.clone(), editor_style.selection);
+-                    }
++                    let color = if *is_active {
++                        search_match_active
++                    } else {
++                        search_match_bg
++                    };
++                    window.paint_path(path.clone(), color);
+                 }
  
-+            // (den) The debugger's column comes before the numbers.
-+            let (gutter_column, gutter_marks, execution_line, gutter_click) = {
+                 for path in prepaint.selection_paths.drain(..) {
+@@ -4810,7 +5110,17 @@
+                     color,
+                 ));
+             }
+-            let folding = self.state.read(cx).mode.is_folding();
++            let (folding, gutter_column, gutter_marks, execution_line, gutter_click) = {
 +                let state = self.state.read(cx);
 +                (
++                    state.mode.is_folding(),
 +                    state.gutter_column,
 +                    state.gutter_marks.clone(),
 +                    state.execution_line,
 +                    state.gutter_click.clone(),
 +                )
 +            };
-+            let numbers_x = if gutter_column {
-+                input_bounds.origin.x + GUTTER_COLUMN_WIDTH
-+            } else {
-+                input_bounds.origin.x
-+            };
-+            let mut rows: Vec<(Pixels, Pixels, usize)> = Vec::new();
++            let mut rows_bounds: Vec<(Pixels, Pixels, usize)> = Vec::new();
+ 
+             // Each item is the normal lines, numbered where its row is laid
+             // out, so a spacer row has no number.
+@@ -4842,9 +5152,59 @@
+                     y + prepaint.line_number_baseline_offset,
+                 );
+                 _ = line_no.paint(p, line_height, TextAlign::Left, None, window, cx);
 +
-             // Each item is the normal lines.
-             for (lines, &buffer_line) in line_numbers
-                 .iter()
-                 .zip(prepaint.last_layout.visible_buffer_lines.iter())
-             {
--                let p = point(input_bounds.origin.x, origin.y + offset_y);
-+                let p = point(numbers_x, origin.y + offset_y);
-                 let is_active = prepaint.current_row == Some(buffer_line);
- 
-                 let height = line_height * lines.len() as f32;
-@@ -3161,13 +3455,56 @@
-                     offset_y += line_height;
-                 }
- 
 +                // (den)
 +                if gutter_column {
-+                    let column = point(input_bounds.origin.x, p.y);
++                    let column = point(input_bounds.origin.x, y);
 +                    if let Some(mark) = gutter_marks.iter().find(|mark| mark.line == buffer_line) {
 +                        paint_gutter_mark(column, line_height, mark.color, mark.hollow, window);
 +                    }
-+                    if let Some(execution) = execution_line.filter(|execution| execution.line == buffer_line) {
++                    if let Some(execution) =
++                        execution_line.filter(|execution| execution.line == buffer_line)
++                    {
 +                        paint_gutter_arrow(column, line_height, execution.arrow, window);
 +                    }
 +                }
-+                rows.push((p.y, p.y + height, buffer_line));
-+
-                 // Add ghost line height after cursor row for line numbers alignment
-                 if !prepaint.ghost_lines.is_empty() && prepaint.current_row == Some(buffer_line) {
-                     offset_y += prepaint.ghost_lines_height;
-                 }
++                rows_bounds.push((y, y + height, buffer_line));
              }
 +
 +            // (den) A click in the gutter goes to whoever asked for it,
@@ -522,7 +536,10 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
 +                );
 +                // Only where nothing lies over it: a resize handle straddling
 +                // the editor's edge takes the press, to drag.
-+                let hitboxes = [prepaint.fold_icon_layout.line_number_hitbox.clone(), prepaint.hitbox.clone()];
++                let hitboxes = [
++                    prepaint.fold_icon_layout.line_number_hitbox.clone(),
++                    prepaint.hitbox.clone(),
++                ];
 +                window.on_mouse_event(move |event: &gpui::MouseDownEvent, phase, window, cx| {
 +                    if !phase.capture()
 +                        || !gutter_bounds.contains(&event.position)
@@ -531,7 +548,9 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
 +                        return;
 +                    }
 +                    let y = event.position.y;
-+                    if let Some(&(_, _, line)) = rows.iter().find(|(top, bottom, _)| *top <= y && y < *bottom) {
++                    if let Some(&(_, _, line)) =
++                        rows_bounds.iter().find(|(top, bottom, _)| *top <= y && y < *bottom)
++                    {
 +                        cx.stop_propagation();
 +                        window.prevent_default();
 +                        click(line, event, window, cx);
@@ -543,23 +562,11 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
 +        // (den)
 +        self.paint_bands(prepaint, input_bounds, window, cx);
 +
-         // Paint fold icons (only visible on hover or for current line)
-         self.paint_fold_icons(
-             &mut prepaint.fold_icon_layout,
-@@ -3192,6 +3529,11 @@
-             state.scroll_size = prepaint.scroll_size;
-             state.update_scroll_offset(Some(prepaint.cursor_scroll_offset), cx);
-             state.deferred_scroll_offset = None;
-+            // (den) The scrollbar moves the offset without notifying.
-+            let offset = state.scroll_handle.offset();
-+            if state.painted_scroll_offset.replace(offset).is_some_and(|painted| painted != offset) {
-+                cx.notify();
-+            }
- 
-             // Layout consumers need changed geometry, not another notification
-             // for every paint of an unchanged input.
-@@ -3229,6 +3571,36 @@
+         for mark in std::mem::take(&mut prepaint.gutter_decorations) {
+             window.paint_quad(mark);
          }
+@@ -4899,6 +5259,36 @@
+         });
  
          self.paint_mouse_listeners(&prepaint.hitbox, window, cx);
 +    }
@@ -595,19 +602,10 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
      }
  }
  
-diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok gpui-base-0.7.0/src/input/base/state.rs vendor/gpui-base/src/input/base/state.rs
+diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /Users/santi/.gemini/antigravity-cli/brain/6c0301ce-a4d0-4337-92af-a845b0bf5ea0/scratch/gpui-check/gpui-base-0.12.0/src/input/base/state.rs vendor/gpui-base/src/input/base/state.rs
 --- a/src/input/base/state.rs	2006-07-24 03:21:28
-+++ b/src/input/base/state.rs	2026-10-13 09:32:24
-@@ -2,7 +2,7 @@
- //!
- //! Based on the `Input` example from the `gpui` crate.
- //! https://github.com/zed-industries/zed/blob/main/crates/gpui/examples/input.rs
--use gpui::TextAlign;
-+use gpui::{Hsla, TextAlign}; // (den) Hsla
- use gpui::{
-     Action, App, AppContext, Bounds, ClipboardItem, Context, Edges, Entity, EntityInputHandler,
-     EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyBinding,
-@@ -344,6 +344,51 @@
++++ b/src/input/base/state.rs	2026-12-07 10:29:24
+@@ -441,6 +441,51 @@
  /// public: an alias is only as usable as the type behind it, so hiding this
  /// would leave `InputState` unable to do anything. Prefer naming the aliases
  /// — write `InputState`, not `InputBaseState<InputMode>`.
@@ -659,8 +657,8 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
  pub struct InputBaseState<M: InputModeKind> {
      /// State only this mode needs. See [`InputModeKind::Extras`].
      pub(crate) extras: M::Extras,
-@@ -415,6 +460,22 @@
-     pub(crate) scroll_handle: ScrollHandle,
+@@ -552,6 +597,22 @@
+     pub(super) overscroll: Overscroll,
      /// The deferred scroll offset to apply on next layout.
      pub(crate) deferred_scroll_offset: Option<Point<Pixels>>,
 +    /// (den) A buffer row to bring into view once laid out, see
@@ -679,10 +677,10 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
 +    /// (den) The scroll offset of the last paint, to notify when something
 +    /// else (the scrollbar) moved it.
 +    pub(crate) painted_scroll_offset: Option<Point<Pixels>>,
-     /// The size of the scrollable content.
-     pub(crate) scroll_size: gpui::Size<Pixels>,
-     pub(super) editor_scrollbar_snapshot: Cell<Option<EditorScrollbarSnapshot>>,
-@@ -753,6 +814,15 @@
+     /// Authoritative `f64` vertical scroll offset (`<= 0.0`) to preserve precision past `2^24` px.
+     pub(crate) scroll_y_f64: f64,
+     pub(crate) deferred_scroll_y_f64: Option<f64>,
+@@ -1101,6 +1162,15 @@
              longest_line_width: Cell::new(None),
              editor_paddings: Edges::default(),
              deferred_scroll_offset: None,
@@ -698,24 +696,8 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
              placeholder: SharedString::default(),
              mask_pattern: MaskPattern::default(),
              mask_pattern_set: false,
-@@ -2405,12 +2475,9 @@
-         window: &mut Window,
-         cx: &mut Context<Self>,
-     ) {
--        // Check if mouse is within bounds
--        let within_bounds = self
--            .last_bounds
--            .as_ref()
--            .map(|bounds| bounds.contains(&event.position))
--            .unwrap_or(false);
-+        // (den) The visible area: `last_bounds` moves up with the scroll.
-+        let within_bounds = self.last_bounds.is_some()
-+            && self.input_bounds.contains(&event.position);
- 
-         if !within_bounds {
-             // Clear hover when mouse leaves the input
-@@ -2977,6 +3044,22 @@
-         cx.notify();
+@@ -3827,6 +3897,22 @@
+         }
      }
  
 +    /// (den) Centers buffer `row` in the viewport on the next layout, even the
@@ -737,8 +719,8 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
      /// Laid-out line height; `None` before first layout.
      pub fn line_height(&self) -> Option<gpui::Pixels> {
          self.last_layout.as_ref().map(|l| l.line_height)
-@@ -3020,6 +3103,131 @@
-         self.select_to(end, cx);
+@@ -3942,6 +4028,131 @@
+         cx.notify();
      }
  
 +    /// Every selection as `(anchor, cursor)` UTF-8 byte offsets; the first is
@@ -869,16 +851,16 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
      /// Resolve a mouse position to a byte offset in the text.
      ///
      /// Also reports the caret's line-end affinity for that offset: `true` when the position
-@@ -4813,7 +5021,7 @@
+@@ -7025,7 +7236,7 @@
      use crate::theme::Theme;
      use gpui::{TestAppContext, VisualTestContext, size};
  
--    use crate::input::{EditorMode, EditorState, InputMode, LanguageConfig, TextareaMode};
-+    use crate::input::{EditorMode, EditorState, InputMode, LanguageConfig, SearchOptions, TextareaMode}; // (den) SearchOptions
+-    use crate::input::{EditorMode, EditorState, InputMode, LanguageConfig, TabSize, TextareaMode};
++    use crate::input::{EditorMode, EditorState, InputMode, LanguageConfig, SearchOptions, TabSize, TextareaMode}; // (den) SearchOptions
  
      fn set_test_syntax_provider(
          provider: Rc<dyn crate::input::SyntaxContextProvider>,
-@@ -5550,7 +5758,7 @@
+@@ -8266,7 +8477,7 @@
              input.update(cx, |state, cx| {
                  state.set_cursor_surrounding_lines(Some(3), window, cx);
                  state.set_value(text, window, cx);
@@ -887,7 +869,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
                  if previous {
                      state.search_session.matcher.next();
                      state.search_session.matcher.next();
-@@ -5682,7 +5890,7 @@
+@@ -8398,7 +8609,7 @@
          cx.update(|window, cx| {
              input.update(cx, |state, cx| {
                  state.set_value("foo bar foo", window, cx);
@@ -896,7 +878,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
              });
          });
          cx.run_until_parked();
-@@ -5710,14 +5918,14 @@
+@@ -8426,14 +8637,14 @@
          cx.update(|window, cx| {
              input.update(cx, |state, cx| {
                  state.set_value("foo bar foo", window, cx);
@@ -913,7 +895,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
                  assert_eq!(state.search_session().matcher.len(), 3);
              });
          });
-@@ -5738,7 +5946,7 @@
+@@ -8454,7 +8665,7 @@
              input.update(cx, |state, cx| {
                  state.set_cursor_surrounding_lines(Some(3), window, cx);
                  state.set_value(text, window, cx);
@@ -922,7 +904,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
              });
          });
          cx.run_until_parked();
-@@ -7437,6 +7645,59 @@
+@@ -10831,6 +11042,59 @@
          });
      }
  
@@ -982,7 +964,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
      /// Losing focus hides the hover popover but keeps the decorations.
      ///
      /// Both used to be dropped by one call, so clicking away threw away
-@@ -10222,4 +10483,13 @@
+@@ -14474,4 +14738,13 @@
          self.mode.set_smart_indent(smart_indent);
          cx.notify();
      }
@@ -996,10 +978,10 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
 +    pub at: f32,
 +    pub margin: Option<usize>,
  }
-diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok gpui-base-0.7.0/src/input/editor/lsp/completions.rs vendor/gpui-base/src/input/editor/lsp/completions.rs
+diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /Users/santi/.gemini/antigravity-cli/brain/6c0301ce-a4d0-4337-92af-a845b0bf5ea0/scratch/gpui-check/gpui-base-0.12.0/src/input/editor/lsp/completions.rs vendor/gpui-base/src/input/editor/lsp/completions.rs
 --- a/src/input/editor/lsp/completions.rs	2006-07-24 03:21:28
-+++ b/src/input/editor/lsp/completions.rs	2026-10-03 08:58:23
-@@ -96,6 +96,12 @@
++++ b/src/input/editor/lsp/completions.rs	2026-12-07 10:22:04
+@@ -202,6 +202,12 @@
          Task::ready(Ok(false))
      }
  
@@ -1012,13 +994,13 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
      /// Determines if the completion should be triggered based on the given byte offset.
      ///
      /// This is called on the main thread.
-@@ -141,17 +147,22 @@
-         let start = range.end;
-         let new_offset = self.cursor();
+@@ -253,21 +259,40 @@
+             return;
+         };
  
 +        // (den) An open menu closes on text that isn't a trigger, and on
 +        // going back past where it opened; a closed one starts again here.
-+        let open = self.extras.context_menu_content.completion.open;
++        let mut open = self.extras.context_menu_content.completion.open;
          if !provider.is_completion_trigger(start, new_text, cx) {
 +            if open {
 +                self.hide_context_menu(cx);
@@ -1026,24 +1008,53 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
              return;
          }
  
--        let start_offset = self
--            .extras
--            .context_menu_content
--            .completion
--            .trigger_start_offset
--            .unwrap_or(start);
-+        let start_offset = match self.extras.context_menu_content.completion.trigger_start_offset {
-+            Some(offset) if open => offset,
-+            _ => start,
-+        };
+-        // `trigger_start_offset` latches where the word a menu was opened for
+-        // begins, so later keystrokes refine the same query instead of starting
+-        // over at each character. It only describes this edit while the edit
+-        // continues that word: the document between the latch and the edit
+-        // must still read as a prefix of the last query. Deleting back into
+-        // the word keeps it; typing somewhere else, or into a document that
+-        // has since been replaced, starts a new query at this edit instead of
+-        // handing the provider text the user never typed as a prefix.
++        // (den) A non-word trigger character (`.` / `:` / `>` / space) starts
++        // a new completion context: clear the previous word's stale menu right
++        // away so it never lingers at the old word's X and jumps when the new
++        // results arrive.
++        let is_non_word = !new_text.is_empty()
++            && !new_text
++                .chars()
++                .all(|ch| ch.is_alphanumeric() || ch == '_' || ch == '$');
++        if open && is_non_word {
++            self.extras.context_menu_content.completion.open = false;
++            self.extras.context_menu_content.completion.items.clear();
++            self.extras
++                .context_menu_content
++                .completion
++                .trigger_start_offset = None;
++            self.extras.context_menu_content.completion.bump();
++            open = false;
++            cx.notify();
++        }
++
+         let completion = &self.extras.context_menu_content.completion;
+         let latched = completion.trigger_start_offset.filter(|&latched| {
+-            latched <= start
++            open
++                && latched <= start
+                 && start <= latched + completion.query.len()
+                 && self.text.is_char_boundary(latched)
+                 && self.text.is_char_boundary(start)
+@@ -277,6 +302,7 @@
+         });
+         let start_offset = latched.unwrap_or(start);
          if new_offset < start_offset {
 +            self.hide_context_menu(cx);
              return;
          }
  
-diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok gpui-base-0.7.0/src/input/editor/lsp/definitions.rs vendor/gpui-base/src/input/editor/lsp/definitions.rs
+diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /Users/santi/.gemini/antigravity-cli/brain/6c0301ce-a4d0-4337-92af-a845b0bf5ea0/scratch/gpui-check/gpui-base-0.12.0/src/input/editor/lsp/definitions.rs vendor/gpui-base/src/input/editor/lsp/definitions.rs
 --- a/src/input/editor/lsp/definitions.rs	2006-07-24 03:21:28
-+++ b/src/input/editor/lsp/definitions.rs	2026-10-13 09:32:24
++++ b/src/input/editor/lsp/definitions.rs	2026-12-07 10:21:21
 @@ -21,6 +21,19 @@
          _window: &mut Window,
          _cx: &mut App,
@@ -1097,9 +1108,9 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
          }
  
          let Some(location) = self.extras.hover_definition.locations.first().cloned() else {
-diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok gpui-base-0.7.0/src/input/editor/search.rs vendor/gpui-base/src/input/editor/search.rs
+diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /Users/santi/.gemini/antigravity-cli/brain/6c0301ce-a4d0-4337-92af-a845b0bf5ea0/scratch/gpui-check/gpui-base-0.12.0/src/input/editor/search.rs vendor/gpui-base/src/input/editor/search.rs
 --- a/src/input/editor/search.rs	2006-07-24 03:21:28
-+++ b/src/input/editor/search.rs	2026-10-13 09:32:24
++++ b/src/input/editor/search.rs	2026-12-07 10:22:04
 @@ -1,6 +1,9 @@
 +// (den) Reworked for `SearchOptions` (whole words, regular expressions and
 +// replacements that keep the case), matched with `regex`; every change
@@ -1198,7 +1209,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
          self.search_session.matcher.update(&self.text);
          if query_changed && let Some(anchor) = self.search_session.anchor_offset {
              self.search_session.matcher.update_cursor_by_offset(anchor);
-@@ -172,11 +200,11 @@
+@@ -175,12 +203,12 @@
      pub fn set_search_query(
          &mut self,
          query: impl Into<String>,
@@ -1206,13 +1217,23 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
 +        options: SearchOptions,
          cx: &mut Context<Self>,
      ) {
+         let query = query.into();
+         let query_changed = query != self.search_session.query
+-            || case_insensitive != self.search_session.case_insensitive;
++            || options != self.search_session.options;
+         self.search_session.anchor_offset = if query_changed {
+             self.last_layout
+                 .as_ref()
+@@ -189,7 +217,7 @@
+             None
+         };
          self.search_session.activate();
 -        self.search_session.update_query(query, case_insensitive);
 +        self.search_session.update_query(query, options);
          self.search_session.matcher.update(&self.text);
-         cx.notify();
-     }
-@@ -226,6 +254,7 @@
+         if query_changed && let Some(anchor) = self.search_session.anchor_offset {
+             self.search_session.matcher.update_cursor_by_offset(anchor);
+@@ -242,6 +270,7 @@
          else {
              return false;
          };
@@ -1220,7 +1241,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
          let next = matcher.peek().unwrap_or_else(|| range.clone());
          let direction = matcher
              .has_next_without_wrap()
-@@ -236,7 +265,7 @@
+@@ -252,7 +281,7 @@
          matcher.begin_replacement();
          let range_utf16 = self.range_to_utf16(&range);
          self.scroll_to(next.end, direction, cx);
@@ -1229,7 +1250,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
          true
      }
  
-@@ -251,16 +280,16 @@
+@@ -267,16 +296,16 @@
              return 0;
          }
          self.sync_search_matcher();
@@ -1251,7 +1272,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
          self.replace_text_in_range_silent(Some(0..self.text.len()), &text.to_string(), window, cx);
          self.scroll_to(0, Some(MoveDirection::Down), cx);
          count
-@@ -316,6 +345,8 @@
+@@ -332,6 +361,8 @@
          Self {
              text: "".into(),
              query: None,
@@ -1260,7 +1281,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
              matched_ranges: Rc::new(Vec::new()),
              current_match_ix: 0,
              replacing: false,
-@@ -332,16 +363,67 @@
+@@ -348,16 +379,67 @@
          self.update_matches();
      }
  
@@ -1335,7 +1356,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
      pub fn matched_ranges(&self) -> Rc<Vec<Range<usize>>> {
          self.matched_ranges.clone()
      }
-@@ -415,8 +497,9 @@
+@@ -431,8 +513,9 @@
              let text = self.text.to_string();
              ranges.extend(
                  query
@@ -1347,7 +1368,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
              );
          }
          self.matched_ranges = Rc::new(ranges);
-@@ -429,6 +512,52 @@
+@@ -445,6 +528,52 @@
      }
  }
  
@@ -1400,7 +1421,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
  impl Iterator for SearchMatcher {
      type Item = Range<usize>;
  
-@@ -456,11 +585,76 @@
+@@ -472,11 +601,76 @@
  mod tests {
      use super::*;
  
@@ -1478,7 +1499,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
          assert_eq!(&*matcher.matched_ranges(), &[0..3, 4..7, 8..11]);
          assert_eq!(matcher.next(), Some(4..7));
          assert_eq!(matcher.next_back(), Some(0..3));
-@@ -475,7 +669,7 @@
+@@ -491,7 +685,7 @@
      fn next_wraps_to_start() {
          let mut matcher = SearchMatcher::new();
          matcher.update(&Rope::from(".....aaaaa.....aaaaa.....aaaaa"));
@@ -1487,7 +1508,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
          matcher.set_current_match_index(2);
          assert_eq!(matcher.next(), Some(5..10));
      }
-@@ -502,7 +696,7 @@
+@@ -518,7 +712,7 @@
      #[test]
      fn identical_query_keeps_the_current_match() {
          let mut session = SearchSession::default();
@@ -1496,7 +1517,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
          session.matcher.update(&Rope::from("foo bar foo baz foo"));
          session.matcher.update_cursor_by_offset(12);
          assert_eq!(session.matcher.current_match_index(), 2);
-@@ -510,7 +704,7 @@
+@@ -526,7 +720,7 @@
          // Reopening Find and the styled search panel's initial query echo both
          // update the session with the same query. Neither should reset the
          // previously active occurrence.
@@ -1505,7 +1526,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
  
          assert_eq!(session.matcher.current_match_index(), 2);
          assert_eq!(session.matcher.label(), "3/3");
-@@ -520,7 +714,7 @@
+@@ -536,7 +730,7 @@
      fn replacement_keeps_current_match_index_on_next_match() {
          let mut matcher = SearchMatcher::new();
          matcher.update(&Rope::from("foo foo foo"));
@@ -1514,7 +1535,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
          assert_eq!(matcher.label(), "1/3");
  
          assert!(matcher.has_next_without_wrap());
-@@ -544,7 +738,7 @@
+@@ -560,7 +754,7 @@
      fn update_matches_clamps_current_match_index_while_replacing() {
          let mut matcher = SearchMatcher::new();
          matcher.update(&Rope::from("foo foo foo"));
@@ -1523,66 +1544,47 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
          matcher.set_current_match_index(2);
          matcher.begin_replacement();
  
-diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok gpui-base-0.7.0/src/input/mod.rs vendor/gpui-base/src/input/mod.rs
+diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /Users/santi/.gemini/antigravity-cli/brain/6c0301ce-a4d0-4337-92af-a845b0bf5ea0/scratch/gpui-check/gpui-base-0.12.0/src/input/mod.rs vendor/gpui-base/src/input/mod.rs
 --- a/src/input/mod.rs	2006-07-24 03:21:28
-+++ b/src/input/mod.rs	2026-10-13 09:32:24
-@@ -118,6 +118,6 @@
++++ b/src/input/mod.rs	2026-12-07 10:21:21
+@@ -138,7 +138,7 @@
  pub use native::{NativeMenu, NativeMenuItem};
  pub use rope_ext::{InputEdit, Point, RopeExt, RopeLines};
  pub use ropey::Rope;
 -pub use search::{SearchMatcher, SearchSession};
 +pub use search::{SearchMatcher, SearchOptions, SearchSession}; // (den) SearchOptions
+ pub use spacers::{Spacer, SpacerProvider};
+ pub use spelling::{CorrectSpelling, LearnSpelling, Misspelling, SpellChecker};
  pub use state::*;
- pub use textarea::{Textarea, TextareaState};
-diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok gpui-base-0.7.0/src/resizable/mod.rs vendor/gpui-base/src/resizable/mod.rs
---- a/src/resizable/mod.rs	2006-07-24 03:21:28
-+++ b/src/resizable/mod.rs	2026-10-03 08:58:23
-@@ -217,6 +217,14 @@
-         cx.notify();
+diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /Users/santi/.gemini/antigravity-cli/brain/6c0301ce-a4d0-4337-92af-a845b0bf5ea0/scratch/gpui-check/gpui-base-0.12.0/src/text/editor_host.rs vendor/gpui-base/src/text/editor_host.rs
+--- a/src/text/editor_host.rs	2006-07-24 03:21:28
++++ b/src/text/editor_host.rs	2026-12-07 10:29:53
+@@ -94,7 +94,7 @@
+     where
+         F: Fn(&SharedUri) -> ImageSource + Send + Sync + 'static,
+     {
+-        self.node.image_source = Some(Arc::new(resolver));
++        self.node.image_source = Some(Arc::new(move |uri| Some(resolver(uri))));
+         self
      }
  
-+    /// (den) A hidden panel takes no room in the sizes a drag redistributes.
-+    pub(crate) fn hide_panel(&mut self, panel_ix: usize) {
-+        if let (Some(size), Some(panel)) = (self.sizes.get_mut(panel_ix), self.panels.get_mut(panel_ix)) {
-+            *size = px(0.);
-+            panel.bounds = Bounds::default();
-+        }
-+    }
-+
-     /// Remove the panel at `panel_ix` and redistribute the remaining space.
-     pub fn remove_panel(&mut self, panel_ix: usize, cx: &mut Context<Self>) {
-         self.panels.remove(panel_ix);
-diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok gpui-base-0.7.0/src/resizable/panel.rs vendor/gpui-base/src/resizable/panel.rs
---- a/src/resizable/panel.rs	2006-07-24 03:21:28
-+++ b/src/resizable/panel.rs	2026-10-03 08:58:23
-@@ -301,6 +301,11 @@
- impl RenderOnce for ResizablePanel {
-     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-         if !self.visible {
-+            // (den) Hidden, it takes no room: otherwise dragging a handle counts
-+            // its last size as taken, and the dragged panel jumps back.
-+            if let Some(state) = &self.state {
-+                state.update(cx, |state, _| state.hide_panel(self.panel_ix));
-+            }
-             return div().id(("resizable-panel", self.panel_ix));
-         }
- 
-diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok gpui-base-0.7.0/src/text/format/html.rs vendor/gpui-base/src/text/format/html.rs
+diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /Users/santi/.gemini/antigravity-cli/brain/6c0301ce-a4d0-4337-92af-a845b0bf5ea0/scratch/gpui-check/gpui-base-0.12.0/src/text/format/html.rs vendor/gpui-base/src/text/format/html.rs
 --- a/src/text/format/html.rs	2006-07-24 03:21:28
-+++ b/src/text/format/html.rs	2026-10-25 07:46:01
-@@ -180,6 +180,11 @@
++++ b/src/text/format/html.rs	2026-12-07 10:29:53
+@@ -217,6 +217,12 @@
      }
  }
  
 +/// (den) Whether the image is kept at its width: `max-width: none`.
 +fn fixed_width(attrs: &RefCell<Vec<html5ever::Attribute>>) -> bool {
-+    style_attrs(attrs).get("max-width").is_some_and(|value| value == "none")
++    attr_value(attrs, local_name!("style"))
++        .is_some_and(|css| style_attrs(&css).get("max-width").is_some_and(|value| value == "none"))
 +}
 +
  /// Get width, height from attributes or parse them from style attribute.
  fn attr_width_height(
      attrs: &RefCell<Vec<html5ever::Attribute>>,
-@@ -401,6 +406,7 @@
+@@ -450,6 +456,7 @@
                      width,
                      height,
                      title: title.map(Into::into),
@@ -1590,7 +1592,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
                      ..Default::default()
                  });
              }
-@@ -497,6 +503,7 @@
+@@ -549,6 +556,7 @@
                      alt: alt.map(Into::into),
                      width,
                      height,
@@ -1598,7 +1600,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
                      ..Default::default()
                  });
  
-@@ -610,6 +617,10 @@
+@@ -699,6 +707,10 @@
                          }
                      }
                      consume_paragraph(&mut children, paragraph);
@@ -1609,7 +1611,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
  
                      if children.is_empty() {
                          None
-@@ -659,6 +670,15 @@
+@@ -775,6 +787,15 @@
      }
  
      children
@@ -1624,19 +1626,19 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
 +    }
  }
  
- fn consume_paragraph(children: &mut Vec<BlockNode>, paragraph: &mut Paragraph) {
-diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok gpui-base-0.7.0/src/text/inline.rs vendor/gpui-base/src/text/inline.rs
+ fn consume_paragraph(children: &mut Vec<BlockNode>, paragraph: &mut HtmlParagraph) {
+diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /Users/santi/.gemini/antigravity-cli/brain/6c0301ce-a4d0-4337-92af-a845b0bf5ea0/scratch/gpui-check/gpui-base-0.12.0/src/text/inline.rs vendor/gpui-base/src/text/inline.rs
 --- a/src/text/inline.rs	2006-07-24 03:21:28
-+++ b/src/text/inline.rs	2026-10-05 18:11:10
-@@ -1130,6 +1130,7 @@
++++ b/src/text/inline.rs	2026-12-07 10:29:53
+@@ -1598,6 +1598,7 @@
                  let hitbox = hitbox.clone();
-                 let text_view_state = GlobalState::global(cx).text_view_state().cloned();
+                 let text_view_state = GlobalState::global(cx).text_view_state();
                  let link_click_handler = self.link_click_handler.clone();
 +                let text = self.text.clone();
  
                  move |event: &MouseUpEvent, phase, window, cx| {
                      if !phase.bubble() || !hitbox.is_hovered(window) {
-@@ -1142,8 +1143,18 @@
+@@ -1610,8 +1611,18 @@
                          return;
                      }
  
@@ -1645,7 +1647,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
 +                    // whether it's something to open (`path:line`).
 +                    let word = event
 +                        .modifiers
-+                        .secondary()
++                        .secondary(cx)
 +                        .then(|| text_layout.index_for_position(event.position).ok())
 +                        .flatten()
 +                        .and_then(|offset| word_at(&text, offset))
@@ -1656,9 +1658,9 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
                      {
                          TextSelection::end(window, cx);
                          cx.stop_propagation();
-@@ -1166,6 +1177,17 @@
+@@ -1634,6 +1645,17 @@
          drop(state);
-         self.retain_styled_text();
+         self.retain_styled_text(cx);
      }
 +}
 +
@@ -1674,10 +1676,10 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
  }
  
  /// Where one glyph of laid-out text paints: its row, and its horizontal
-diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok gpui-base-0.7.0/src/text/node.rs vendor/gpui-base/src/text/node.rs
+diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /Users/santi/.gemini/antigravity-cli/brain/6c0301ce-a4d0-4337-92af-a845b0bf5ea0/scratch/gpui-check/gpui-base-0.12.0/src/text/node.rs vendor/gpui-base/src/text/node.rs
 --- a/src/text/node.rs	2006-07-24 03:21:28
-+++ b/src/text/node.rs	2026-10-30 13:01:12
-@@ -485,6 +485,9 @@
++++ b/src/text/node.rs	2026-12-07 10:22:11
+@@ -898,6 +898,9 @@
      pub alt: Option<SharedString>,
      pub width: Option<DefiniteLength>,
      pub height: Option<DefiniteLength>,
@@ -1687,7 +1689,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
      pub(crate) span: Option<Span>,
      /// The image a `data:` URL carries, decoded on first render and kept for
      /// the node's lifetime so it is not decoded again every frame.
-@@ -523,6 +526,7 @@
+@@ -936,6 +939,7 @@
              .field("alt", &self.alt)
              .field("width", &self.width)
              .field("height", &self.height)
@@ -1695,7 +1697,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
              .field("span", &self.span)
              .finish()
      }
-@@ -536,6 +540,7 @@
+@@ -949,6 +953,7 @@
              && self.alt == other.alt
              && self.width == other.width
              && self.height == other.height
@@ -1703,9 +1705,9 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
              && self.span == other.span
      }
  }
-@@ -1105,6 +1110,9 @@
-     /// What the plain (text-only) render path derives from `children`, kept
-     /// between frames; see [`ParagraphRender`].
+@@ -1611,6 +1616,9 @@
+     /// What the render paths derive from `children`, kept between frames;
+     /// see [`ParagraphRender`] and [`FlowRender`].
      pub(super) render_cache: ParagraphRenderCache,
 +    /// (den) Its images centered: it is in an HTML block with
 +    /// `align="center"`.
@@ -1713,7 +1715,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
  }
  
  /// Derived state, invisible to `Debug` and equality.
-@@ -1153,6 +1161,7 @@
+@@ -1754,6 +1762,7 @@
          self.span == other.span
              && self.children == other.children
              && self.link_refs == other.link_refs
@@ -1721,7 +1723,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
      }
  }
  
-@@ -1164,6 +1173,7 @@
+@@ -1765,6 +1774,7 @@
              link_refs: HashMap::new(),
              state: Arc::new(Mutex::new(InlineState::default())),
              render_cache: ParagraphRenderCache::default(),
@@ -1729,7 +1731,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
          }
      }
  
-@@ -1683,6 +1693,7 @@
+@@ -2432,6 +2442,7 @@
                  link_refs: Default::default(),
                  state: Arc::new(Mutex::new(InlineState::default())),
                  render_cache: ParagraphRenderCache::default(),
@@ -1737,9 +1739,9 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
              },
          )
      }
-@@ -2005,10 +2016,9 @@
+@@ -2895,10 +2906,9 @@
+     }
  
- impl NodeContext {
      fn image_source(&self, image: &ImageNode) -> ImageSource {
 -        match &self.image_source {
 -            Some(resolve) => resolve(&image.url),
@@ -1751,7 +1753,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
      }
  
      pub(super) fn add_ref(&mut self, identifier: SharedString, link: LinkMark) {
-@@ -2119,7 +2129,7 @@
+@@ -3071,7 +3081,7 @@
          &self,
          fade_key: Option<TextLeafKey>,
          node_cx: &NodeContext,
@@ -1760,7 +1762,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
          cx: &mut App,
      ) -> AnyElement {
          let children = &self.children;
-@@ -2210,7 +2220,8 @@
+@@ -3159,7 +3169,8 @@
                      img(node_cx.image_source(image))
                          .id(ix)
                          .object_fit(ObjectFit::Contain)
@@ -1768,33 +1770,51 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
 +                        .map(|this| if image.fixed { this.flex_none() } else { this.max_w(relative(1.)) })
 +                        .debug_selector(|| format!("image {}", image.title()))
                          .when_some(image.width, |this, width| this.w(width))
-                         .when_some(image.link.clone(), |this, link| {
-                             let link_click_handler = link_click_handler.clone();
-@@ -2308,10 +2319,20 @@
+                         .when_some(image_link, |this, link| {
+                             linked_image(this, link.url, link_click_handler.clone())
+@@ -3223,10 +3234,37 @@
                  .unwrap_or_else(|| div().into_any_element());
          }
  
 -        div()
-+        let paragraph = div()
-             .id(leaf_element_id(fade_key))
+-            .id(self.element_id(fade_key))
 -            .children(child_nodes)
 -            .into_any_element()
++        let elem_id = self.element_id(fade_key);
++        let paragraph = div()
++            .id(elem_id.clone())
 +            // (den) `align="center"` on the HTML block around it.
 +            .when(self.centered, |this| this.flex().flex_col().items_center())
 +            .children(child_nodes);
 +        // (den) An image at its own width scrolls sideways when wider than
 +        // the column: the track is as wide as the widest, or the column.
-+        let fixed = children.iter().filter_map(|child| child.image.as_ref()).filter(|image| image.fixed);
-+        let Some(width) = fixed.filter_map(|image| image.width).map(|width| width.to_pixels(px(0.).into(), window.rem_size())).max() else {
++        let fixed = children
++            .iter()
++            .filter_map(|child| child.image.as_ref())
++            .filter(|image| image.fixed);
++        let Some(width) = fixed
++            .filter_map(|image| image.width)
++            .map(|width| width.to_pixels(px(0.).into(), window.rem_size()))
++            .max()
++        else {
 +            return paragraph.into_any_element();
 +        };
-+        let id = ElementId::NamedChild(Arc::new(leaf_element_id(fade_key)), "scroll".into());
-+        let scroll_handle = window.use_keyed_state(id.clone(), cx, |_, _| ScrollHandle::default()).read(cx).clone();
-+        horizontal_scroll_area(id, &scroll_handle, &StyleRefinement::default(), paragraph.min_w_full().w(width)).into_any_element()
++        let id = ElementId::NamedChild(Arc::new(elem_id), "scroll".into());
++        let scroll_handle = window
++            .use_keyed_state(id.clone(), cx, |_, _| ScrollHandle::default())
++            .read(cx)
++            .clone();
++        horizontal_scroll_area(
++            id,
++            &scroll_handle,
++            &StyleRefinement::default(),
++            paragraph.min_w_full().w(width),
++        )
++        .into_any_element()
      }
  
-     fn should_render_inline_flow(&self) -> bool {
-@@ -3780,6 +3801,7 @@
+     /// The element id of this paragraph when it needs one: an inline flow,
+@@ -6332,6 +6370,7 @@
              link_refs: HashMap::new(),
              state: Arc::new(Mutex::new(InlineState::default())),
              render_cache: ParagraphRenderCache::default(),
@@ -1802,7 +1822,7 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
          };
          if let Ok(mut state) = paragraph.state.lock() {
              state.set_text(combined.into());
-@@ -4265,6 +4287,7 @@
+@@ -7025,6 +7064,7 @@
              link_refs: HashMap::new(),
              state: Arc::new(Mutex::new(InlineState::default())),
              render_cache: ParagraphRenderCache::default(),
@@ -1810,10 +1830,10 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
          }
      }
  
-diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok gpui-base-0.7.0/src/text/text_view.rs vendor/gpui-base/src/text/text_view.rs
+diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok /Users/santi/.gemini/antigravity-cli/brain/6c0301ce-a4d0-4337-92af-a845b0bf5ea0/scratch/gpui-check/gpui-base-0.12.0/src/text/text_view.rs vendor/gpui-base/src/text/text_view.rs
 --- a/src/text/text_view.rs	2006-07-24 03:21:28
-+++ b/src/text/text_view.rs	2026-10-25 07:47:06
-@@ -75,7 +75,8 @@
++++ b/src/text/text_view.rs	2026-12-07 10:21:21
+@@ -105,7 +105,8 @@
  pub(crate) type TableActionsFn =
      dyn Fn(&TableData, &mut Window, &mut App) -> AnyElement + Send + Sync;
  
@@ -1821,9 +1841,9 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
 +// (den) `None` keeps the default handling.
 +pub(crate) type ImageSourceFn = dyn Fn(&gpui::SharedUri) -> Option<gpui::ImageSource> + Send + Sync;
  
- pub(crate) type LinkClickHandlerFn =
-     dyn Fn(&SharedString, &ClickEvent, &mut Window, &mut App) + Send + Sync;
-@@ -246,6 +247,16 @@
+ pub(crate) type LinkFn = dyn Fn(&Link, &App) -> Option<Link> + Send + Sync;
+ 
+@@ -403,6 +404,16 @@
      pub fn image_source<F>(mut self, resolver: F) -> Self
      where
          F: Fn(&gpui::SharedUri) -> gpui::ImageSource + Send + Sync + 'static,
@@ -1840,317 +1860,3 @@ diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_inf
      {
          self.image_source = Some(Arc::new(resolver));
          self
-diff -ruN -x benches -x tests -x Cargo.lock -x Cargo.toml.orig -x .cargo_vcs_info.json -x .cargo-ok gpui-base-0.7.0/src/tooltip.rs vendor/gpui-base/src/tooltip.rs
---- a/src/tooltip.rs	2006-07-24 03:21:28
-+++ b/src/tooltip.rs	2026-11-15 05:10:03
-@@ -1,9 +1,10 @@
- use std::{rc::Rc, time::Duration};
- 
- use gpui::{
--    AnyElement, AnyView, App, Bounds, Context, Div, ElementId, InteractiveElement, IntoElement,
--    ParentElement, Pixels, Render, RenderOnce, Role, Stateful, StatefulInteractiveElement, Styled,
--    Task, Window, deferred, div, prelude::FluentBuilder as _, px,
-+    AnyElement, AnyView, App, Bounds, Context, DispatchPhase, Div, ElementId, InteractiveElement,
-+    IntoElement, MouseMoveEvent, ParentElement, Pixels, Point, Render, RenderOnce, Role, Stateful,
-+    StatefulInteractiveElement, Styled, Subscription, Task, Window, canvas, deferred, div,
-+    prelude::FluentBuilder as _, px,
- };
- 
- use crate::{Placement, Positioner};
-@@ -97,6 +98,9 @@
- pub struct TooltipOverlay {
-     enabled: bool,
-     content: Option<TooltipRequest>,
-+    /// (den) What `show_task` will show: the overlay watches the mouse for it
-+    /// too (see `render`).
-+    pending: Option<Bounds<Pixels>>,
-     previous_bounds: Option<Bounds<Pixels>>,
-     epoch: usize,
-     had_recent_tooltip: bool,
-@@ -104,6 +108,8 @@
-     is_switching: bool,
-     show_task: Option<Task<()>>,
-     hide_task: Option<Task<()>>,
-+    /// (den) Hides the tooltip on any key in its window (see `request_show`).
-+    keys: Option<Subscription>,
-     renderer: TooltipRenderer,
- }
- 
-@@ -112,6 +118,7 @@
-         Self {
-             enabled: !crate::is_mobile(),
-             content: None,
-+            pending: None,
-             previous_bounds: None,
-             epoch: 0,
-             had_recent_tooltip: false,
-@@ -119,6 +126,7 @@
-             is_switching: false,
-             show_task: None,
-             hide_task: None,
-+            keys: None,
-             renderer: Rc::new(|view, _, _, _| div().child(view).into_any_element()),
-         }
-     }
-@@ -147,12 +155,24 @@
-         if !self.enabled {
-             return;
-         }
-+        // (den) A key hides it, as GPUI's own tooltips: Escape may close what
-+        // the mouse is on, and nothing would say it was left. Keys go down the
-+        // focus path, which the overlay is not on, so it observes them all.
-+        if self.keys.is_none() {
-+            let own = window.window_handle();
-+            self.keys = Some(cx.observe_keystrokes(move |this, _, window, cx| {
-+                if window.window_handle() == own {
-+                    this.hide(cx);
-+                }
-+            }));
-+        }
-         self.hide_task = None;
-         let was_visible = self.content.is_some();
-         if was_visible || self.had_recent_tooltip {
-             self.previous_bounds = self.content.as_ref().map(|content| content.trigger_bounds);
-             self.content = Some(content);
-             self.show_task = None;
-+            self.pending = None;
-             self.is_switching = was_visible;
-             self.animation_epoch += 1;
-             cx.notify();
-@@ -160,10 +180,14 @@
-         }
- 
-         let epoch = self.next_epoch();
-+        self.pending = Some(content.trigger_bounds);
-+        // (den) Drawn again so the overlay watches the mouse while it waits.
-+        cx.notify();
-         self.show_task = Some(cx.spawn_in(window, async move |this, cx| {
-             cx.background_executor().timer(SHOW_DELAY).await;
-             let _ = this.update_in(cx, |this, _, cx| {
-                 if this.epoch == epoch {
-+                    this.pending = None;
-                     this.content = Some(content);
-                     this.previous_bounds = None;
-                     this.is_switching = false;
-@@ -176,6 +200,9 @@
- 
-     pub fn request_hide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-         self.show_task = None;
-+        if self.pending.take().is_some() {
-+            cx.notify();
-+        }
-         if self.content.is_none() {
-             return;
-         }
-@@ -196,11 +223,13 @@
- 
-     pub fn hide(&mut self, cx: &mut Context<Self>) {
-         let changed = self.content.is_some()
-+            || self.pending.is_some()
-             || self.previous_bounds.is_some()
-             || self.had_recent_tooltip
-             || self.show_task.is_some()
-             || self.hide_task.is_some();
-         self.content = None;
-+        self.pending = None;
-         self.previous_bounds = None;
-         self.had_recent_tooltip = false;
-         self.is_switching = false;
-@@ -210,6 +239,27 @@
-             cx.notify();
-         }
-     }
-+
-+    /// (den) The mouse moved to `position`: off the trigger, the tooltip goes
-+    /// as if the trigger had been left. A trigger that went away under the
-+    /// mouse (a bar closed with Escape) never says it was left, and its
-+    /// tooltip stayed on screen for good.
-+    fn mouse_moved(
-+        &mut self,
-+        position: Point<Pixels>,
-+        window: &mut Window,
-+        cx: &mut Context<Self>,
-+    ) {
-+        let trigger = self
-+            .content
-+            .as_ref()
-+            .map(|content| content.trigger_bounds)
-+            .or(self.pending);
-+        let hiding = self.content.is_some() && self.hide_task.is_some();
-+        if trigger.is_some_and(|bounds| !bounds.contains(&position)) && !hiding {
-+            self.request_hide(window, cx);
-+        }
-+    }
- }
- 
- impl Default for TooltipOverlay {
-@@ -220,8 +270,26 @@
- 
- impl Render for TooltipOverlay {
-     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-+        // (den) While a tooltip is shown or about to be, the mouse leaving its
-+        // trigger hides it, whether or not the trigger is still drawn (see
-+        // `mouse_moved`).
-+        let watch = (self.content.is_some() || self.pending.is_some()).then(|| {
-+            let this = cx.weak_entity();
-+            canvas(
-+                |_, _, _| (),
-+                move |_, _, window, _| {
-+                    window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-+                        if phase == DispatchPhase::Capture {
-+                            let _ = this.update(cx, |this, cx| {
-+                                this.mouse_moved(event.position, window, cx)
-+                            });
-+                        }
-+                    });
-+                },
-+            )
-+        });
-         let Some(content) = self.content.as_ref() else {
--            return div().into_any_element();
-+            return div().children(watch).into_any_element();
-         };
-         let view = (content.build)(window, cx);
-         let transition = match (self.is_switching, self.previous_bounds) {
-@@ -235,15 +303,19 @@
-             },
-         };
-         let rendered = (self.renderer)(view, transition, window, cx);
--        deferred(
--            TooltipPositioner::new(content.trigger_bounds)
--                .when_some(content.preferred_placement, |this, placement| {
--                    this.placement(placement)
--                })
--                .child(rendered),
--        )
--        .with_priority(TOOLTIP_PRIORITY)
--        .into_any_element()
-+        div()
-+            .children(watch)
-+            .child(
-+                deferred(
-+                    TooltipPositioner::new(content.trigger_bounds)
-+                        .when_some(content.preferred_placement, |this, placement| {
-+                            this.placement(placement)
-+                        })
-+                        .child(rendered),
-+                )
-+                .with_priority(TOOLTIP_PRIORITY),
-+            )
-+            .into_any_element()
-     }
- }
- 
-@@ -309,6 +381,112 @@
-             state.update(cx, |tooltip, cx| tooltip.hide(cx));
-         });
-         cx.update(|_, cx| assert!(state.read(cx).content.is_none()));
-+    }
-+
-+    /// (den) A trigger with a tooltip, as components wire it, that the test
-+    /// can take away while the mouse is on it.
-+    struct Bar {
-+        overlay: gpui::Entity<TooltipOverlay>,
-+        trigger: bool,
-+    }
-+
-+    impl Render for Bar {
-+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-+            let overlay = self.overlay.clone();
-+            div()
-+                .size_full()
-+                .when(self.trigger, |this| {
-+                    this.child(div().id("close").size(px(20.)).on_hover(
-+                        move |hovered, window, cx| {
-+                            overlay.update(cx, |overlay, cx| {
-+                                if *hovered {
-+                                    let request =
-+                                        TooltipRequest::new(bounds(0., 0., 20., 20.), |_, cx| {
-+                                            cx.new(|_| gpui::Empty).into()
-+                                        });
-+                                    overlay.request_show(request, window, cx);
-+                                } else {
-+                                    overlay.request_hide(window, cx);
-+                                }
-+                            })
-+                        },
-+                    ))
-+                })
-+                .child(self.overlay.clone())
-+        }
-+    }
-+
-+    fn bar(cx: &mut gpui::TestAppContext) -> (gpui::Entity<Bar>, &mut gpui::VisualTestContext) {
-+        let overlay = cx.update(|cx| cx.new(|_| TooltipOverlay::new()));
-+        cx.add_window_view(|_, _| Bar {
-+            overlay,
-+            trigger: true,
-+        })
-+    }
-+
-+    fn shown(bar: &gpui::Entity<Bar>, cx: &mut gpui::VisualTestContext) -> bool {
-+        cx.update(|_, cx| bar.read(cx).overlay.read(cx).content.is_some())
-+    }
-+
-+    fn take_trigger_away(bar: &gpui::Entity<Bar>, cx: &mut gpui::VisualTestContext) {
-+        cx.update(|_, cx| {
-+            bar.update(cx, |bar, cx| {
-+                bar.trigger = false;
-+                cx.notify();
-+            })
-+        });
-+        cx.run_until_parked();
-+    }
-+
-+    /// (den) A trigger gone from under the mouse never says it was left: its
-+    /// tooltip goes once the mouse moves off it, or with a key (below).
-+    #[gpui::test]
-+    fn tooltip_of_a_trigger_gone_goes_with_the_mouse(cx: &mut gpui::TestAppContext) {
-+        let none = gpui::Modifiers::default();
-+        let (bar, cx) = bar(cx);
-+        cx.run_until_parked();
-+        cx.simulate_mouse_move(point(px(10.), px(10.)), None, none);
-+        cx.executor().advance_clock(SHOW_DELAY);
-+        cx.run_until_parked();
-+        assert!(shown(&bar, cx));
-+        take_trigger_away(&bar, cx);
-+        cx.simulate_mouse_move(point(px(12.), px(12.)), None, none);
-+        cx.run_until_parked();
-+        assert!(shown(&bar, cx), "still on where the trigger was");
-+        cx.simulate_mouse_move(point(px(100.), px(100.)), None, none);
-+        cx.executor().advance_clock(GRACE_PERIOD);
-+        cx.run_until_parked();
-+        assert!(!shown(&bar, cx));
-+    }
-+
-+    #[gpui::test]
-+    fn tooltip_of_a_trigger_gone_goes_with_a_key(cx: &mut gpui::TestAppContext) {
-+        let (bar, cx) = bar(cx);
-+        cx.run_until_parked();
-+        cx.simulate_mouse_move(point(px(10.), px(10.)), None, gpui::Modifiers::default());
-+        cx.executor().advance_clock(SHOW_DELAY);
-+        cx.run_until_parked();
-+        assert!(shown(&bar, cx));
-+        take_trigger_away(&bar, cx);
-+        cx.simulate_keystrokes("escape");
-+        cx.run_until_parked();
-+        assert!(!shown(&bar, cx));
-+    }
-+
-+    /// (den) Taken away before its delay is up, with the mouse gone from where
-+    /// it was, it never shows.
-+    #[gpui::test]
-+    fn tooltip_waiting_for_a_trigger_gone_never_shows(cx: &mut gpui::TestAppContext) {
-+        let none = gpui::Modifiers::default();
-+        let (bar, cx) = bar(cx);
-+        cx.run_until_parked();
-+        cx.simulate_mouse_move(point(px(10.), px(10.)), None, none);
-+        cx.run_until_parked();
-+        take_trigger_away(&bar, cx);
-+        cx.simulate_mouse_move(point(px(100.), px(100.)), None, none);
-+        cx.executor().advance_clock(SHOW_DELAY);
-+        cx.run_until_parked();
-+        assert!(!shown(&bar, cx));
-     }
- 
-     #[test]

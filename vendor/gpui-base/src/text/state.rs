@@ -4,6 +4,7 @@ use std::time::Instant;
 use std::{
     ops::{Range, RangeInclusive},
     pin::Pin,
+    rc::Rc,
     sync::{Arc, Mutex, OnceLock},
     task::Poll,
     time::Duration,
@@ -12,18 +13,19 @@ use std::{
 use web_time::Instant;
 
 use gpui::{
-    App, AppContext as _, Bounds, Context, EntityId, FocusHandle, IntoElement, KeyBinding,
-    ListState, ParentElement as _, Pixels, Point, Render, SharedString, Styled as _, Task, Window,
-    prelude::FluentBuilder as _, px,
+    App, AppContext as _, Bounds, Context, CursorStyle, EntityId, FocusHandle, IntoElement,
+    KeyBinding, ListState, ParentElement as _, Pixels, Point, Render, SharedString, Styled as _,
+    Task, Window, prelude::FluentBuilder as _, px,
 };
 
 use crate::{
     AutoScroll, ElementExt, TextSelection,
     async_util::{Receiver, Sender, unbounded},
-    input::{self, SelectAll},
+    input::{self, SelectAll, a11y_text::A11yTextRuns},
     text::{
-        CodeBlockActionsFn, CodeBlockHighlighterFn, LinkClickHandlerFn, MarkdownExtensions,
-        RangeHighlight, RangeHighlightError, RenderedText, TableActionsFn, TextViewStyle,
+        CodeBlockActionsFn, CodeBlockHighlighterFn, LinkClickHandlerFn, LinkFn, MarkdownExtensions,
+        RangeHighlight, RangeHighlightError, RenderedText, TableActionsFn, TaskToggleHandlerFn,
+        TextViewStyle,
         document::ParsedDocument,
         format,
         node::{self, NodeContext},
@@ -33,6 +35,7 @@ use crate::{
         selection_adapter::TextViewSelectionAdapter,
         stream_fade::{StreamFadeTracker, TextViewMotion},
     },
+    touch_selection::caret_line_box,
     v_flex,
 };
 
@@ -81,6 +84,19 @@ pub enum SelectionFormat {
     /// reconstructed as Markdown from the parsed nodes (e.g. selecting inside
     /// a `**bold**` run yields `**bold**`).
     Source,
+    /// The rendered text while the selection stays within one style, the
+    /// source as soon as it takes in several.
+    ///
+    /// A style is everything the source would spell out around the selected
+    /// text: the marks of an inline run (emphasis, code, a link's URL) and the
+    /// block it sits in (a heading's `#`, a list marker, a code fence). So
+    /// selecting inside a `**bold**` run, a link or a code block yields the
+    /// text alone, also when the selection reaches exactly up to the run's
+    /// boundaries, while a selection across that boundary, into a second
+    /// block, or over an inline object copies like [`Self::Source`]. Two blocks
+    /// count as two styles even when their marks match, since the source of
+    /// either spells out where one ends. Select-all copies the source verbatim.
+    SourceAcrossStyles,
 }
 
 /// One text element's laid-out vertical extent, reported by `Inline` during
@@ -103,6 +119,9 @@ pub struct TextViewState {
     bounds: Bounds<Pixels>,
 
     pub(super) selectable: bool,
+    /// The cursor set on the [`super::TextView`] itself; when set, it replaces
+    /// the I-beam over selectable text except mid-drag.
+    pub(super) hover_cursor: Option<CursorStyle>,
     pub(super) selection_format: SelectionFormat,
     pub(super) scrollable: bool,
     pub(super) max_lines: Option<usize>,
@@ -117,14 +136,25 @@ pub struct TextViewState {
     pub(super) table_actions: Option<std::sync::Arc<TableActionsFn>>,
     pub(super) image_source: Option<std::sync::Arc<super::text_view::ImageSourceFn>>,
     pub(super) link_click_handler: Option<std::sync::Arc<LinkClickHandlerFn>>,
+    pub(super) link_hook: Option<std::sync::Arc<LinkFn>>,
+    pub(super) link_tooltip: Option<std::sync::Arc<super::text_view::LinkTooltipFn>>,
+    pub(super) hovered_link_tooltip: Option<(SharedString, gpui::AnyView)>,
+    /// The link under the pointer and the rendering it is in. Two renderings
+    /// of one document share a paragraph's state, so its key alone does not
+    /// tell them apart; their bounds do.
+    pub(super) link_tooltip_target: Option<((usize, Bounds<gpui::Pixels>), SharedString)>,
+    pub(super) task_toggle_handler: Option<std::sync::Arc<TaskToggleHandlerFn>>,
     pub(super) markdown_extensions: Arc<MarkdownExtensions>,
 
     pub(super) is_selecting: bool,
-    /// Logical ranges retained across an explicitly requested resource reflow.
+    /// Logical ranges retained across compatible resource or presentation reflow.
     pub(super) preserve_inline_selection: bool,
     multi_click_selection: Option<TextViewMultiClickSelection>,
     selected_text_override: Option<String>,
     select_all: bool,
+    /// The last text runs built for the accessibility tree, with the
+    /// (revision, select-all, scale) they were built for.
+    a11y_text_runs: Option<((usize, bool, f32), Rc<A11yTextRuns>)>,
     pub(super) auto_scroll: AutoScroll,
     pub(super) selection_adapter: TextViewSelectionAdapter,
 
@@ -178,52 +208,20 @@ impl TextViewState {
         let _receive_task = cx.spawn({
             async move |weak_self, cx| {
                 while let Ok(parsed_update) = rx_result.recv().await {
+                    // A result that commits nothing — the background parser
+                    // acknowledging a synchronous parse — leaves the state
+                    // alone: updating it would tell GPUI Fast's retained
+                    // views that read it that it changed.
+                    let Ok(commits) =
+                        weak_self.read_with(cx, |state, _| state.commits(&parsed_update))
+                    else {
+                        break;
+                    };
+                    if !commits {
+                        continue;
+                    }
                     _ = weak_self.update(cx, |state, cx| {
-                        if parsed_update.revision != state.revision {
-                            return;
-                        }
-                        if parsed_update.baseline_ack {
-                            debug_assert!(parsed_update.full_parse);
-                            return;
-                        }
-
-                        match parsed_update.result {
-                            Ok(content) => {
-                                let append =
-                                    parsed_update.selection_compatible && !parsed_update.full_parse;
-                                if append && state.full_update_revision <= state.committed_revision
-                                {
-                                    state.splice_appended_blocks(&content.document);
-                                }
-                                state.reconcile_range_highlights(
-                                    &content.document,
-                                    parsed_update.revision,
-                                    append,
-                                );
-                                state.stream_fade.record(
-                                    &state.parsed_content.document,
-                                    &content.document,
-                                    Instant::now(),
-                                );
-                                state.parsed_content = content;
-                                state.parsed_error = None;
-                                state.compatible_layout_update = parsed_update.selection_compatible;
-                                if parsed_update.full_parse {
-                                    state.invalidate_measured_heights();
-                                }
-                            }
-                            Err(err) => {
-                                state.stream_fade.discard_pending();
-                                state.parsed_error = Some(err);
-                            }
-                        }
-                        // Don't interrupt an active drag-selection; the stored
-                        // positions remain valid for append-only updates and will
-                        // self-correct on the next mouse-move event.
-                        if !parsed_update.selection_compatible && !state.is_selecting {
-                            state.reset_selection_and_adapter(cx);
-                        }
-                        cx.notify();
+                        state.commit_parsed_update(parsed_update, cx);
                     });
                 }
             }
@@ -238,7 +236,9 @@ impl TextViewState {
             multi_click_selection: None,
             selected_text_override: None,
             select_all: false,
+            a11y_text_runs: None,
             selectable: false,
+            hover_cursor: None,
             selection_format: SelectionFormat::default(),
             scrollable: false,
             max_lines: None,
@@ -254,6 +254,11 @@ impl TextViewState {
             code_block_highlighter: None,
             table_actions: None,
             link_click_handler: None,
+            link_hook: None,
+            link_tooltip: None,
+            hovered_link_tooltip: None,
+            link_tooltip_target: None,
+            task_toggle_handler: None,
             image_source: None,
             markdown_extensions: Arc::default(),
             is_selecting: false,
@@ -340,20 +345,26 @@ impl TextViewState {
 
     /// Set the text content.
     ///
-    /// With a streamed fade-in enabled, text that extends the current text
-    /// fades in like [`Self::push_str`] would; any other replacement shows at
-    /// once.
+    /// Markdown that extends the current non-empty text is appended like
+    /// [`Self::push_str`], keeping the selection; any other text replaces it.
+    /// With a streamed fade-in enabled, extended text fades in; a replacement
+    /// shows at once.
     pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
         if self.text.as_str() == text {
             return;
         }
-        if self.stream_fade.is_enabled() {
-            if text.starts_with(self.text.as_str()) {
-                self.stream_fade.note_extend(self.text.len());
-            } else {
-                self.stream_fade.note_replace();
-            }
+        // HTML blocks carry no spans, so an append would parse the delta as a
+        // standalone document. After a failed parse the background parser's
+        // document lacks that text, so only a full parse resynchronizes it.
+        if self.format == TextViewFormat::Markdown
+            && self.parsed_error.is_none()
+            && !self.text.is_empty()
+            && let Some(delta) = text.strip_prefix(self.text.as_str())
+        {
+            self.push_str(delta, cx);
+            return;
         }
+        self.stream_fade.note_replace();
 
         self.text.clear();
         self.text.push_str(text);
@@ -457,6 +468,12 @@ impl TextViewState {
         }
     }
 
+    /// A pending full replacement leaves the previous document on screen, but
+    /// that document must no longer supply clipboard content.
+    pub(super) fn has_current_copy_document(&self) -> bool {
+        self.committed_revision >= self.full_update_revision
+    }
+
     /// Return the selected text, with `blocks` bounding which top-level blocks
     /// the selection covers.
     ///
@@ -467,7 +484,7 @@ impl TextViewState {
         let format = self.effective_format();
 
         if self.select_all {
-            if format == SelectionFormat::Source {
+            if format != SelectionFormat::Plain {
                 return self.source().to_string();
             }
 
@@ -478,7 +495,7 @@ impl TextViewState {
         // past the block walk. Source mode cannot take it: the word it stored
         // has lost its markup. The click also set the inline selection it came
         // from, so the walk reconstructs the same range with the markup intact.
-        if format != SelectionFormat::Source
+        if format == SelectionFormat::Plain
             && let Some(text) = &self.selected_text_override
         {
             return text.clone();
@@ -515,10 +532,14 @@ impl TextViewState {
     /// when the task can outlive this view. This does not reparse the document.
     /// Existing logical selection is retained until the next selection gesture.
     pub fn invalidate_inline_layout(&mut self, cx: &mut Context<Self>) {
+        self.preserve_selection_for_reflow();
+        cx.notify();
+    }
+
+    pub(super) fn preserve_selection_for_reflow(&mut self) {
         self.preserve_inline_selection = true;
         self.compatible_layout_update = true;
         self.invalidate_measured_heights();
-        cx.notify();
     }
 
     fn increment_update(&mut self, text: &str, append: bool, cx: &mut Context<Self>) {
@@ -526,6 +547,10 @@ impl TextViewState {
         if !append {
             self.full_update_revision = self.revision;
             self.selection_revision = self.selection_revision.wrapping_add(1);
+            // Old native layouts must not project a still-active gesture back
+            // into replaced content, including while a large parse is pending.
+            self.selection_adapter.clear_copy_projections(cx);
+            self.parsed_content.document.clear_selection();
         }
         let parse_synchronously = !append && text.len() <= MAX_SYNC_FULL_REPLACE_BYTES;
         let update_options = UpdateOptions {
@@ -577,6 +602,71 @@ impl TextViewState {
         _ = self.tx.try_send(update_options);
     }
 
+    /// Whether [`Self::commit_parsed_update`] commits `parsed_update`: it is
+    /// not older than what is committed or than the last replacement, nor
+    /// the background parser acknowledging a synchronous parse.
+    fn commits(&self, parsed_update: &ParsedUpdate) -> bool {
+        if parsed_update.revision < self.full_update_revision
+            || parsed_update.revision <= self.committed_revision
+        {
+            return false;
+        }
+        debug_assert!(!parsed_update.baseline_ack || parsed_update.full_parse);
+        !parsed_update.baseline_ack
+    }
+
+    /// Commit a result of the background parser.
+    ///
+    /// A stream that appends faster than a parse completes has always moved
+    /// past the revision the result was parsed from, so only discarding
+    /// results of an older revision would show nothing until the stream
+    /// stops. A result parsed since the text was last replaced is a prefix of
+    /// the current text and is committed; one from before that replacement,
+    /// or older than what is already committed, is discarded.
+    fn commit_parsed_update(&mut self, parsed_update: ParsedUpdate, cx: &mut Context<Self>) {
+        if !self.commits(&parsed_update) {
+            return;
+        }
+
+        match parsed_update.result {
+            Ok(content) => {
+                let append = parsed_update.selection_compatible && !parsed_update.full_parse;
+                if append && self.full_update_revision <= self.committed_revision {
+                    self.splice_appended_blocks(&content.document);
+                }
+                self.reconcile_range_highlights(&content.document, parsed_update.revision, append);
+                self.stream_fade.record(
+                    &self.parsed_content.document,
+                    &content.document,
+                    Instant::now(),
+                );
+                // This result may cover only part of the queued appends.
+                // Keep the uncommitted tail pending from this document's end,
+                // rather than consuming its fade with the earlier chunk.
+                if parsed_update.revision < self.revision {
+                    self.stream_fade.note_extend(content.document.source.len());
+                }
+                self.parsed_content = content;
+                self.parsed_error = None;
+                self.compatible_layout_update = parsed_update.selection_compatible;
+                if parsed_update.full_parse {
+                    self.invalidate_measured_heights();
+                }
+            }
+            Err(err) => {
+                self.stream_fade.discard_pending();
+                self.parsed_error = Some(err);
+            }
+        }
+        // Don't interrupt an active drag-selection; the stored
+        // positions remain valid for append-only updates and will
+        // self-correct on the next mouse-move event.
+        if !parsed_update.selection_compatible && !self.is_selecting {
+            self.reset_selection_and_adapter(cx);
+        }
+        cx.notify();
+    }
+
     /// The text this view renders, which [`RangeHighlight`] ranges index.
     ///
     /// This is the string plain copy produces, as of the last parse that
@@ -590,10 +680,36 @@ impl TextViewState {
         )
     }
 
+    /// The rendered text as AccessKit text runs, so a screen reader can read the body.
+    ///
+    /// The runs follow [`Self::rendered_text`], which tracks the document as its parses land,
+    /// so text set or streamed in reaches the tree with the frame that shows it. A select-all
+    /// is reported as the selection; any other selection is not mapped yet, so the view
+    /// reports none rather than a wrong one.
+    ///
+    /// The runs are kept until the text, the select-all or the scale changes, so a long
+    /// document is not split into characters again on every frame.
+    pub(super) fn accessibility_text_runs(&mut self, scale: f32) -> Option<Rc<A11yTextRuns>> {
+        let key = (self.committed_revision, self.select_all, scale);
+        if let Some((cached, runs)) = &self.a11y_text_runs
+            && *cached == key
+        {
+            return Some(runs.clone());
+        }
+        let text = self.rendered_text();
+        let text = text.as_str();
+        let selection = self.select_all.then_some((0, text.len()));
+        let runs = Rc::new(A11yTextRuns::capture(text, selection, scale, |_| None)?);
+        self.a11y_text_runs = Some((key, runs.clone()));
+        Some(runs)
+    }
+
     /// Replace the range highlights, whose ranges index the current rendered text.
     ///
     /// Compute ranges from the current [`Self::rendered_text`] and set them in
     /// the same update. Search the new text again after its content changes.
+    /// Ranges of the Markdown source, such as [`Self::selected_source_range`]
+    /// returns, convert with [`RenderedText::range_for_source`].
     /// A range crossing blocks paints in both, skipping their separator.
     /// Text outside every block (separators, custom blocks, HTML blocks, and
     /// inline objects) is left unpainted. Any invalid range rejects the set.
@@ -835,11 +951,15 @@ impl TextViewState {
         cx.notify();
     }
 
+    /// Selects what a multi-click at `pos` selected, from the caret `start`
+    /// to the caret `end` in window coordinates. A drag from the click
+    /// extends it by the same unit.
     pub(crate) fn set_multi_click_selection(
         &mut self,
         pos: Point<Pixels>,
         kind: TextViewMultiClickKind,
         selected_text: String,
+        (start, end): (Bounds<Pixels>, Bounds<Pixels>),
         cx: &mut App,
     ) {
         self.preserve_inline_selection = false;
@@ -855,13 +975,39 @@ impl TextViewState {
         self.is_selecting = false;
         self.auto_scroll.stop();
         self.selection_adapter.set_local_selection(true, cx);
+        let click_count = match kind {
+            TextViewMultiClickKind::Word => 2,
+            TextViewMultiClickKind::Paragraph | TextViewMultiClickKind::Line => 3,
+        };
+        self.selection_adapter
+            .hold_multi_click(start, end, click_count, cx);
     }
 
-    pub(crate) fn set_multi_click_line(&mut self, bounds: Bounds<Pixels>, cx: &mut App) {
+    /// Hands a multi-click selection over to the window selection, which a
+    /// drag from the click has taken beyond what the click selected.
+    pub(super) fn end_multi_click_selection(&mut self, cx: &mut App) {
+        if self.multi_click_selection.take().is_some() {
+            self.selected_text_override = None;
+            self.selection_adapter.set_local_selection(false, cx);
+        }
+    }
+
+    /// Selects every inline in `rows.bounds`, as a triple click on a
+    /// paragraph laid out as an inline flow does: from the start of its first
+    /// row to the end of its last row.
+    pub(crate) fn set_multi_click_line(&mut self, rows: ParagraphRows, cx: &mut App) {
+        let bounds = rows.bounds;
         self.set_multi_click_selection(
             bounds.center(),
             TextViewMultiClickKind::Line,
             String::new(),
+            (
+                caret_line_box(bounds.origin, rows.first_row_height),
+                caret_line_box(
+                    gpui::point(bounds.right(), bounds.bottom() - rows.last_row_height),
+                    rows.last_row_height,
+                ),
+            ),
             cx,
         );
         self.selected_text_override = None;
@@ -891,6 +1037,19 @@ impl TextViewState {
         self.selection_adapter.selection_points(cx)
     }
 
+    /// [`Self::selection_points`] for the text that paints now: a drag that
+    /// started in a table cell selects only in that cell. Call it only while
+    /// painting, so the cell the text is in is known.
+    pub(crate) fn painted_selection_points(
+        &self,
+        cx: &App,
+    ) -> Option<(Point<Pixels>, Point<Pixels>)> {
+        if !self.selectable {
+            return None;
+        }
+        self.selection_adapter.painted_selection_points(cx)
+    }
+
     pub(crate) fn has_selection(&self, cx: &App) -> bool {
         self.has_view_selection() || self.selection_points(cx).is_some()
     }
@@ -913,6 +1072,12 @@ impl TextViewState {
         self.selectable
     }
 
+    /// Whether selectable text should show the I-beam now: always, unless the
+    /// [`super::TextView`] sets its own cursor, then only mid-drag.
+    pub(crate) fn shows_text_cursor(&self) -> bool {
+        self.hover_cursor.is_none() || self.is_selecting
+    }
+
     pub(crate) fn is_all_selected(&self) -> bool {
         self.select_all
     }
@@ -933,6 +1098,26 @@ impl TextViewState {
                 ..selection
             }
         })
+    }
+}
+
+/// The rows a triple click selects as one paragraph: their union, and the
+/// heights of the first and last rows for the selection's carets.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ParagraphRows {
+    pub(crate) bounds: Bounds<Pixels>,
+    pub(crate) first_row_height: Pixels,
+    pub(crate) last_row_height: Pixels,
+}
+
+impl ParagraphRows {
+    /// One row on its own.
+    pub(crate) fn single(bounds: Bounds<Pixels>) -> Self {
+        Self {
+            bounds,
+            first_row_height: bounds.size.height,
+            last_row_height: bounds.size.height,
+        }
     }
 }
 
@@ -997,6 +1182,7 @@ impl TextViewState {
 impl Render for TextViewState {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let typography = (window.text_style(), window.rem_size());
+        let body_font_size = typography.0.font_size.to_pixels(typography.1);
         if self
             .layout_text_style
             .as_ref()
@@ -1005,9 +1191,7 @@ impl Render for TextViewState {
             // ListState invalidates its cached rows for width changes, but does
             // not know that an inherited font or rem change affects offscreen
             // inline metrics. Retain logical selections just as for resources.
-            self.preserve_inline_selection = true;
-            self.compatible_layout_update = true;
-            self.invalidate_measured_heights();
+            self.preserve_selection_for_reflow();
         }
         self.layout_text_style = Some(typography);
         let state = cx.entity();
@@ -1031,11 +1215,15 @@ impl Render for TextViewState {
             code_block_highlighter: self.code_block_highlighter.clone(),
             table_actions: self.table_actions.clone(),
             link_click_handler: self.link_click_handler.clone(),
+            link_hook: self.link_hook.clone(),
+            task_toggle_handler: self.task_toggle_handler.clone(),
             image_source: self.image_source.clone(),
             markdown_extensions: self.markdown_extensions.clone(),
             stream_fade,
             range_highlights: self.range_highlights.clone(),
+            foregrounds: Default::default(),
             reveal,
+            body_font_size,
         };
 
         let content = v_flex()
@@ -1068,14 +1256,24 @@ impl Render for TextViewState {
                     has_selection_snapshot,
                     is_selecting,
                     compatible_layout_update,
+                    preserve_width_selection,
                 ) = {
                     let state = state.read(cx);
+                    let has_selection_snapshot = state.selection_adapter.has_selection_snapshot(cx);
+                    let preserve_width_selection = !state.is_selecting
+                        && state.bounds().size.width != bounds.size.width
+                        && (has_selection_snapshot || state.has_view_selection());
                     (
                         state.bounds().size != bounds.size,
                         state.selection_adapter.is_part_of_window_selection(cx),
-                        state.selection_adapter.has_selection_snapshot(cx),
+                        has_selection_snapshot,
                         state.is_selecting,
-                        state.compatible_layout_update,
+                        // A measurement prepaint must not consume compatibility
+                        // before the same entity's visible column prepaints.
+                        state.compatible_layout_update
+                            || preserve_width_selection
+                            || state.preserve_inline_selection,
+                        preserve_width_selection,
                     )
                 };
                 let mut revision_changed = false;
@@ -1083,6 +1281,11 @@ impl Render for TextViewState {
                     revision_changed = state
                         .selection_adapter
                         .update_layout_revision(state.selection_revision, state.is_selecting);
+                    if preserve_width_selection {
+                        // ListState already remeasures width changes. Arm logical
+                        // retention before inline paint without invalidating rows again.
+                        state.preserve_inline_selection = true;
+                    }
                     state.update_bounds(bounds, cx);
                     state.compatible_layout_update = false;
                 });
@@ -1277,8 +1480,68 @@ fn parse_content(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::text::{MarkdownNode, node::BlockNode};
-    use gpui::TestAppContext;
+    use crate::text::{
+        MarkdownNode,
+        node::{BlockNode, Span},
+    };
+    use gpui::{Entity, TestAppContext};
+
+    /// A view reading a text view state, inside a view notified on every
+    /// frame, counting its renders.
+    #[cfg(feature = "gpui-fast")]
+    mod parse_ack {
+        use std::{cell::Cell, rc::Rc};
+
+        use gpui::{
+            AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render,
+            TestAppContext, Window, div,
+        };
+
+        use super::super::TextViewState;
+
+        struct Reader {
+            state: Entity<TextViewState>,
+            renders: Rc<Cell<usize>>,
+        }
+
+        impl Render for Reader {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                self.renders.set(self.renders.get() + 1);
+                div().child(self.state.read(cx).text.clone())
+            }
+        }
+
+        struct Holder {
+            reader: Entity<Reader>,
+        }
+
+        impl Render for Holder {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().child(self.reader.clone())
+            }
+        }
+
+        /// The background parser acknowledging a text parsed as it was set
+        /// commits nothing, and leaves the state alone: a view that read it,
+        /// in a view notified for something else, is not built again.
+        #[gpui::test]
+        fn acknowledging_a_parse_leaves_its_readers_retained(cx: &mut TestAppContext) {
+            cx.update(crate::init);
+            let renders = Rc::new(Cell::new(0));
+            let (holder, cx) = cx.add_window_view(|_, cx| Holder {
+                reader: cx.new(|cx| Reader {
+                    state: cx.new(|cx| TextViewState::markdown("Some **text**.", cx)),
+                    renders: renders.clone(),
+                }),
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let before = renders.get();
+            cx.run_until_parked();
+            holder.update(cx, |_, cx| cx.notify());
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            assert_eq!(renders.get(), before, "the reader rendered again");
+        }
+    }
 
     mod stream_fade {
         use std::{cell::Cell, ops::Range, rc::Rc, time::Duration};
@@ -1338,6 +1601,43 @@ mod tests {
                 assert!(state.stream_fade.frame(later, false).is_none());
                 assert!(state.stream_fade.frame(Instant::now(), false).is_none());
             });
+        }
+
+        #[gpui::test]
+        fn overtaken_parse_preserves_the_remaining_chunks_fade(cx: &mut TestAppContext) {
+            let state = fading_state("hello", cx);
+            let parsed = super::push_and_parse(&state, " one", cx);
+            state.update(cx, |state, cx| {
+                state.push_str(" two", cx);
+                state.commit_parsed_update(parsed, cx);
+            });
+            assert_eq!(fades(&state, TextLeafKey::block(0), cx), Some(vec![5..9]));
+
+            cx.run_until_parked();
+            assert_eq!(
+                fades(&state, TextLeafKey::block(0), cx),
+                Some(vec![5..9, 9..13])
+            );
+        }
+
+        #[gpui::test]
+        fn overtaken_parse_preserves_a_remaining_blocks_fade(cx: &mut TestAppContext) {
+            let state = fading_state("hello", cx);
+            let parsed = super::push_and_parse(&state, " one", cx);
+            state.update(cx, |state, cx| {
+                state.push_str("\n\nsecond", cx);
+                state.commit_parsed_update(parsed, cx);
+            });
+            assert_eq!(fades(&state, TextLeafKey::block(0), cx), Some(vec![5..9]));
+
+            // A third chunk arrives while the second is still uncommitted.
+            state.update(cx, |state, cx| state.push_str(" third", cx));
+            cx.run_until_parked();
+            let ranges = fades(&state, TextLeafKey::block(11), cx).expect("new paragraph fades");
+            assert_eq!(
+                ranges.into_iter().flatten().collect::<Vec<_>>(),
+                (0..12).collect::<Vec<_>>()
+            );
         }
 
         #[gpui::test]
@@ -1641,6 +1941,76 @@ mod tests {
         });
     }
 
+    /// Push `chunk` and parse it the way the background parser would, without
+    /// running the parser, returning the update it would send.
+    fn push_and_parse(
+        state: &Entity<TextViewState>,
+        chunk: &str,
+        cx: &mut TestAppContext,
+    ) -> ParsedUpdate {
+        let (revision, baseline) = state.update(cx, |state, cx| {
+            state.push_str(chunk, cx);
+            (state.revision, state.parsed_content.clone())
+        });
+        let options = UpdateOptions {
+            revision,
+            pending_text: chunk.to_string(),
+            append: true,
+            mode: ParseMode::Compatible,
+            markdown_extensions: Arc::default(),
+        };
+        ParsedUpdate {
+            revision,
+            full_parse: false,
+            selection_compatible: true,
+            baseline_ack: false,
+            result: parse_content(TextViewFormat::Markdown, baseline, &options),
+        }
+    }
+
+    #[gpui::test]
+    fn stream_commits_a_parse_that_a_newer_chunk_overtook(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let state = cx.update(|cx| cx.new(|cx| TextViewState::markdown("# Answer\n\n", cx)));
+        cx.run_until_parked();
+
+        // Chunks arriving faster than they parse always push the next chunk
+        // before the previous parse lands.
+        let parsed = push_and_parse(&state, "Streaming", cx);
+        state.update(cx, |state, cx| {
+            state.push_str(" tokens", cx);
+            state.commit_parsed_update(parsed, cx);
+            assert_eq!(state.source().as_str(), "# Answer\n\nStreaming");
+        });
+
+        cx.run_until_parked();
+        state.read_with(cx, |state, _| {
+            assert_eq!(state.source().as_str(), "# Answer\n\nStreaming tokens");
+        });
+    }
+
+    #[gpui::test]
+    fn a_parse_from_before_a_replacement_is_discarded(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let state = cx.update(|cx| cx.new(|cx| TextViewState::markdown("old", cx)));
+        cx.run_until_parked();
+
+        let parsed = push_and_parse(&state, " text", cx);
+        // Large enough to parse in the background, so the replacement is not
+        // committed yet when the older parse lands.
+        let replacement = "x".repeat(MAX_SYNC_FULL_REPLACE_BYTES + 1);
+        state.update(cx, |state, cx| {
+            state.set_text(&replacement, cx);
+            state.commit_parsed_update(parsed, cx);
+            assert_eq!(state.source().as_str(), "old");
+        });
+
+        cx.run_until_parked();
+        state.read_with(cx, |state, _| {
+            assert_eq!(state.source().as_str(), replacement.as_str());
+        });
+    }
+
     #[gpui::test]
     fn html_push_str_keeps_earlier_blocks(cx: &mut TestAppContext) {
         cx.update(crate::init);
@@ -1738,6 +2108,127 @@ mod tests {
         state.read_with(cx, |state, _| {
             assert!(state.select_all);
             assert_eq!(state.selected_text().trim(), "new text");
+        });
+    }
+
+    fn parsed_blocks(
+        state: &Entity<TextViewState>,
+        cx: &mut TestAppContext,
+    ) -> Vec<(String, Option<Span>)> {
+        state.read_with(cx, |state, _| {
+            state
+                .parsed_content
+                .document
+                .blocks
+                .iter()
+                .map(|block| (block.text(), block.span()))
+                .collect()
+        })
+    }
+
+    #[gpui::test]
+    fn set_text_extending_markdown_appends_and_keeps_selection(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let state = cx.update(|cx| cx.new(|cx| TextViewState::markdown("hello", cx)));
+        cx.run_until_parked();
+        let revisions =
+            |state: &TextViewState| (state.selection_revision, state.full_update_revision);
+        let initial = state.read_with(cx, |state, _| revisions(state));
+
+        state.update(cx, |state, cx| state.set_text("hello world", cx));
+        cx.run_until_parked();
+        state.read_with(cx, |state, _| {
+            assert_eq!(state.source().as_str(), "hello world");
+            assert_eq!(revisions(state), initial);
+        });
+
+        state.update(cx, |state, cx| state.set_text("hello", cx));
+        cx.run_until_parked();
+        state.read_with(cx, |state, _| {
+            assert_eq!(state.source().as_str(), "hello");
+            assert_ne!(state.selection_revision, initial.0);
+            assert_ne!(state.full_update_revision, initial.1);
+        });
+    }
+
+    #[gpui::test]
+    fn set_text_streaming_markdown_matches_a_full_parse(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let streamed = cx.update(|cx| cx.new(|cx| TextViewState::markdown("# Title", cx)));
+        cx.run_until_parked();
+
+        // Chunks continue a heading, a paragraph, an inline code span, a list
+        // and a fenced code block, and the text grows past the synchronous
+        // parse limit.
+        let filler = "word ".repeat(MAX_SYNC_FULL_REPLACE_BYTES / 5 + 1);
+        let chunks = [
+            "\n\nfirst para",
+            "graph with `co",
+            "de`\n\n- one\n",
+            "- two\n\n```rust\nfn main() {",
+            "}\n```\n\n",
+            filler.as_str(),
+            "\n\nlast",
+        ];
+        let full_update_revision = streamed.read_with(cx, |state, _| state.full_update_revision);
+        let mut text = "# Title".to_string();
+        for chunk in chunks {
+            text.push_str(chunk);
+            streamed.update(cx, |state, cx| state.set_text(&text, cx));
+            cx.run_until_parked();
+        }
+        assert_eq!(
+            streamed.read_with(cx, |state, _| state.full_update_revision),
+            full_update_revision
+        );
+
+        let parsed = cx.update(|cx| cx.new(|cx| TextViewState::markdown(&text, cx)));
+        cx.run_until_parked();
+
+        assert_eq!(
+            streamed.read_with(cx, |state, _| state.source()),
+            parsed.read_with(cx, |state, _| state.source())
+        );
+        assert_eq!(parsed_blocks(&streamed, cx), parsed_blocks(&parsed, cx));
+    }
+
+    #[gpui::test]
+    fn set_text_extending_html_parses_it_again(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let streamed = cx.update(|cx| cx.new(|cx| TextViewState::html("<ul><li>a</li>", cx)));
+        cx.run_until_parked();
+
+        let text = "<ul><li>a</li><li>b</li></ul>";
+        streamed.update(cx, |state, cx| state.set_text(text, cx));
+        cx.run_until_parked();
+        assert_ne!(
+            streamed.read_with(cx, |state, _| state.full_update_revision),
+            0
+        );
+
+        let parsed = cx.update(|cx| cx.new(|cx| TextViewState::html(text, cx)));
+        cx.run_until_parked();
+        assert_eq!(parsed_blocks(&streamed, cx), parsed_blocks(&parsed, cx));
+    }
+
+    #[gpui::test]
+    fn set_text_extending_after_a_parse_error_parses_it_again(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let state = cx.update(|cx| cx.new(|cx| TextViewState::markdown("hello", cx)));
+        cx.run_until_parked();
+
+        let full_update_revision = state.read_with(cx, |state, _| state.full_update_revision);
+
+        state.update(cx, |state, cx| {
+            state.parsed_error = Some("failed".into());
+            state.set_text("hello world", cx);
+        });
+        cx.run_until_parked();
+
+        state.read_with(cx, |state, _| {
+            assert!(state.parsed_error.is_none());
+            assert_ne!(state.full_update_revision, full_update_revision);
+            assert_eq!(state.source().as_str(), "hello world");
         });
     }
 
@@ -1863,6 +2354,39 @@ mod tests {
             assert!(!state.has_view_selection());
             assert_eq!(state.selected_text(), "");
         });
+    }
+
+    /// A screen reader reads the rendered body, not the Markdown source, and
+    /// reads text set or streamed in once its parse lands.
+    #[gpui::test]
+    fn accessibility_text_follows_the_rendered_text(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let state = cx.update(|cx| cx.new(|cx| TextViewState::markdown("Hello **world**", cx)));
+        cx.run_until_parked();
+        let runs = |state: &Entity<TextViewState>, cx: &mut TestAppContext| {
+            state.update(cx, |state, _| state.accessibility_text_runs(1.).unwrap())
+        };
+
+        let first = runs(&state, cx);
+        assert_eq!(first.text().trim_end(), "Hello world");
+        assert_eq!(first.selection(), None);
+        // An unchanged document reuses its runs.
+        assert!(Rc::ptr_eq(&first, &runs(&state, cx)));
+
+        state.update(cx, |state, cx| state.push_str("\n\n- item", cx));
+        cx.run_until_parked();
+        assert_eq!(runs(&state, cx).text().trim_end(), "Hello world\nitem");
+
+        state.update(cx, |state, cx| state.set_text("Other", cx));
+        cx.run_until_parked();
+        assert_eq!(runs(&state, cx).text().trim_end(), "Other");
+
+        state.update(cx, |state, cx| state.select_all(cx));
+        let selected = runs(&state, cx);
+        assert_eq!(
+            selected.selection(),
+            Some((0, selected.text().chars().count()))
+        );
     }
 
     #[gpui::test]
@@ -2049,7 +2573,8 @@ mod tests {
         cx.run_until_parked();
 
         state.read_with(cx, |state, _| {
-            let node::BlockNode::Custom(node) = &state.parsed_content.document.blocks[0] else {
+            let node::BlockNode::Custom { node, .. } = &state.parsed_content.document.blocks[0]
+            else {
                 panic!("expected custom markdown node");
             };
             assert_eq!(node.name(), "ticker");
@@ -2501,6 +3026,264 @@ mod tests {
                 painted(&state, TextLeafKey::block(0), cx)[0],
                 code..code + 2
             );
+        }
+
+        /// The ranges of the current rendered text converted from `sources`.
+        fn converted(
+            state: &Entity<TextViewState>,
+            sources: impl IntoIterator<Item = Range<usize>>,
+            cx: &mut TestAppContext,
+        ) -> Vec<Option<Range<usize>>> {
+            state.read_with(cx, |state, _| {
+                let text = state.rendered_text();
+                sources
+                    .into_iter()
+                    .map(|source| text.range_for_source(source))
+                    .collect()
+            })
+        }
+
+        fn find(haystack: &str, needle: &str) -> Range<usize> {
+            let start = haystack.find(needle).unwrap();
+            start..start + needle.len()
+        }
+
+        #[gpui::test]
+        fn source_ranges_highlight_the_text_rendered_from_them(cx: &mut TestAppContext) {
+            let markdown =
+                "In Rust, we use `u128` to handle **larger** numbers\n\n| a | **b** |\n|---|---|";
+            let state = state(markdown, cx);
+            state.update(cx, |state, cx| {
+                let text = state.rendered_text();
+                assert_eq!(text.source(), markdown);
+                let highlights = ["`u128` to handle **larger**", "**b**"]
+                    .into_iter()
+                    .map(|needle| text.range_for_source(find(markdown, needle)).unwrap())
+                    .map(highlight)
+                    .collect::<Vec<_>>();
+                state.set_range_highlights(highlights, cx).unwrap();
+            });
+            let rendered = "In Rust, we use u128 to handle larger numbers";
+            assert_eq!(
+                painted(&state, TextLeafKey::block(0), cx),
+                [find(rendered, "u128 to handle larger")]
+            );
+            let table = markdown.find("| a").unwrap();
+            assert_eq!(
+                painted(&state, TextLeafKey::table_cell(table, 1), cx),
+                [0..1]
+            );
+        }
+
+        #[gpui::test]
+        fn select_all_converts_to_every_rendered_character(cx: &mut TestAppContext) {
+            let markdown = "# Title\n\nhello **world**\n\n- item";
+            let state = state(markdown, cx);
+            state.update(cx, |state, cx| state.select_all(cx));
+            state.read_with(cx, |state, _| {
+                let text = state.rendered_text();
+                assert_eq!(text.as_str(), "Title\nhello world\nitem\n");
+                let source = state.selected_source_range().unwrap();
+                // All but the separator after the last block.
+                assert_eq!(text.range_for_source(source), Some(0..text.len() - 1));
+            });
+        }
+
+        #[gpui::test]
+        fn a_snapshot_converts_against_its_own_source(cx: &mut TestAppContext) {
+            let state = state("first", cx);
+            let before = state.read_with(cx, |state, _| state.rendered_text());
+            state.update(cx, |state, cx| state.push_str("\n\nsecond **part**", cx));
+            let source = "first\n\nsecond **part**";
+            let second = find(source, "second **part**");
+
+            // The append is parsed in the background, so until it lands the
+            // view renders the source it had.
+            state.read_with(cx, |state, _| {
+                let text = state.rendered_text();
+                assert_eq!(text, before);
+                assert_eq!(text.source(), "first");
+                assert_eq!(text.range_for_source(second.clone()), None);
+            });
+            cx.run_until_parked();
+
+            assert_eq!(
+                converted(&state, [second.clone(), 0..5], cx),
+                [Some(6..17), Some(0..5)]
+            );
+            state.read_with(cx, |state, _| {
+                let text = state.rendered_text();
+                assert_ne!(text, before);
+                assert_eq!(text.source(), source);
+                assert_eq!(&text.as_str()[6..17], "second part");
+            });
+            // An earlier snapshot keeps converting against its own source.
+            assert_eq!(before.source(), "first");
+            assert_eq!(before.range_for_source(0..5), Some(0..5));
+            assert_eq!(before.range_for_source(second), None);
+        }
+
+        #[gpui::test]
+        fn appended_blocks_convert_at_their_place_in_the_whole_source(cx: &mut TestAppContext) {
+            let state = state("first\n\nsecond", cx);
+            // The tail parse reparses from the last block, whose positions
+            // must still count from the start of the whole source.
+            state.update(cx, |state, cx| state.push_str(" more\n\n**écho** end", cx));
+            cx.run_until_parked();
+            let source = "first\n\nsecond more\n\n**écho** end";
+            let converted = converted(
+                &state,
+                [
+                    find(source, "second more"),
+                    find(source, "**écho**"),
+                    find(source, "end"),
+                ],
+                cx,
+            );
+            state.read_with(cx, |state, _| {
+                let text = state.rendered_text();
+                assert_eq!(text.source(), source);
+                let texts = converted
+                    .into_iter()
+                    .map(|range| &text.as_str()[range.unwrap()])
+                    .collect::<Vec<_>>();
+                assert_eq!(texts, ["second more", "écho", "end"]);
+            });
+        }
+
+        #[gpui::test]
+        fn a_background_parse_converts_once_it_lands(cx: &mut TestAppContext) {
+            cx.update(crate::init);
+            let markdown = format!(
+                "{}\n\n**tail**",
+                "word ".repeat(MAX_SYNC_FULL_REPLACE_BYTES / 4)
+            );
+            let state = cx.update(|cx| cx.new(|cx| TextViewState::markdown(&markdown, cx)));
+            let tail = find(&markdown, "**tail**");
+            state.read_with(cx, |state, _| {
+                let text = state.rendered_text();
+                assert!(text.source().is_empty());
+                assert!(text.is_empty());
+                assert_eq!(text.range_for_source(tail.clone()), None);
+            });
+            cx.run_until_parked();
+            state.read_with(cx, |state, _| {
+                let text = state.rendered_text();
+                assert_eq!(text.source(), markdown);
+                let range = text.range_for_source(tail).unwrap();
+                assert_eq!(&text.as_str()[range], "tail");
+            });
+        }
+
+        #[gpui::test]
+        fn inline_objects_convert_whole_and_stay_unpainted(cx: &mut TestAppContext) {
+            let markdown = "x $ab$ y";
+            let state = state(markdown, cx);
+            state.update(cx, |state, cx| {
+                let extensions = MarkdownExtensions::default().plugin(
+                    crate::text::markdown_ext::TestInlinePlugin::new("test").parse_with(
+                        |node, _| {
+                            let markdown::mdast::Node::InlineMath(math) = node else {
+                                return None;
+                            };
+                            Some(
+                                crate::text::MarkdownNode::new("formula", ())
+                                    .text(math.value.clone()),
+                            )
+                        },
+                    ),
+                );
+                state.set_markdown_extensions(Arc::new(extensions), cx);
+            });
+            cx.run_until_parked();
+            // "x ab y\n", where "ab" is the formula.
+            let formula = find(markdown, "$ab$");
+            assert_eq!(
+                converted(
+                    &state,
+                    [
+                        formula.clone(),
+                        formula.start + 1..formula.start + 2,
+                        0..markdown.len(),
+                        find(markdown, "ab$ y"),
+                    ],
+                    cx
+                ),
+                [Some(2..4), Some(2..4), Some(0..6), Some(2..6)]
+            );
+            let ranges = converted(&state, [formula, 0..markdown.len()], cx);
+            set(&state, [ranges[0].clone().unwrap()], cx).unwrap();
+            assert!(painted(&state, TextLeafKey::block(0), cx).is_empty());
+            set(&state, [ranges[1].clone().unwrap()], cx).unwrap();
+            assert_eq!(painted(&state, TextLeafKey::block(0), cx), [0..2, 4..6]);
+        }
+
+        #[gpui::test]
+        fn a_dragged_selection_highlights_through_its_source_range(cx: &mut TestAppContext) {
+            struct SelectionRoot {
+                state: Entity<TextViewState>,
+            }
+
+            impl Render for SelectionRoot {
+                fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                    gpui::div()
+                        .w(px(160.))
+                        .child(crate::TextSelectionLayer)
+                        .child(crate::text::TextView::new(&self.state))
+                }
+            }
+
+            cx.update(crate::init);
+            let markdown = "hello **world** and `code` &amp; more";
+            let (root, cx) = cx.add_window_view(|_, cx| SelectionRoot {
+                state: cx.new(|cx| TextViewState::markdown(markdown, cx)),
+            });
+            cx.run_until_parked();
+            let state = root.read_with(cx, |root, _| root.state.clone());
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let bounds = state.read_with(cx, |state, _| state.bounds());
+            assert!(bounds.size.height > px(30.), "the text wraps, {bounds:?}");
+            let start = bounds.origin + gpui::point(px(2.), px(4.));
+            let end = bounds.bottom_right() - gpui::point(px(2.), px(4.));
+            cx.simulate_mouse_down(start, gpui::MouseButton::Left, gpui::Modifiers::default());
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.simulate_mouse_move(end, gpui::MouseButton::Left, gpui::Modifiers::default());
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.simulate_mouse_up(end, gpui::MouseButton::Left, gpui::Modifiers::default());
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+
+            let range = state.update(cx, |state, cx| {
+                let selected = state.selected_text();
+                let source = state
+                    .selected_source_range()
+                    .expect("selection maps to source");
+                let text = state.rendered_text();
+                let range = text.range_for_source(source).expect("source renders text");
+                assert!(selected.contains("code &"), "selected {selected:?}");
+                assert_eq!(
+                    &text.as_str()[range.clone()],
+                    selected.trim_end_matches('\n')
+                );
+                state.clear_selection(cx);
+                state
+                    .set_range_highlights([highlight(range.clone())], cx)
+                    .unwrap();
+                range
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            assert_eq!(painted(&state, TextLeafKey::block(0), cx), [range]);
+        }
+
+        #[gpui::test]
+        fn html_views_convert_no_source(cx: &mut TestAppContext) {
+            let html = cx.update(|cx| cx.new(|cx| TextViewState::html("<p>one</p>", cx)));
+            cx.run_until_parked();
+            html.read_with(cx, |html, _| {
+                let text = html.rendered_text();
+                assert_eq!(text.source(), "<p>one</p>");
+                assert_eq!(text.range_for_source(0..10), None);
+                assert_eq!(text.range_for_source(3..6), None);
+            });
         }
 
         #[gpui::test]

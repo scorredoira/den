@@ -310,6 +310,10 @@ fn closing_a_workspace_frees_its_images(cx: &mut TestAppContext) {
         cx.notify();
     }));
     cx.run_until_parked();
+    // Under GPUI Fast's test mode, the inline draw inside `flush_effects` drops
+    // the previous frame's entity handles after `release_dropped_entities`, so
+    // an empty update flushes their `on_release` callbacks.
+    cx.update(|_, _| {});
     assert!(!cx.update(|window, _| window.has_image_atlas_entry(&image)));
 }
 

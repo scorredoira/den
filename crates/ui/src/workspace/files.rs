@@ -30,7 +30,11 @@ impl Workspace {
             let lsp = editor.lsp_mut();
             lsp.completion_provider = Some(Rc::new(Completions::new(workspace.clone(), cx.entity().downgrade())));
             lsp.completion_menu.max_width = px(480.);
-            lsp.hover_provider = Some(Rc::new(debug::hover::DebugHover { debugger: debugger.clone(), editor: cx.entity().downgrade() }));
+            lsp.hover_provider = Some(Rc::new(debug::hover::DebugHover {
+                debugger: debugger.clone(),
+                workspace: workspace.clone(),
+                editor: cx.entity().downgrade(),
+            }));
             lsp.definition_provider = Some(Rc::new(definition::Definitions { workspace: workspace.clone(), editor: cx.entity().downgrade() }));
             lsp.show_document = Some(Rc::new({
                 let workspace = workspace.clone();
@@ -264,6 +268,7 @@ impl Workspace {
                 }
                 self.load_blame(path.to_path_buf(), cx);
                 self.refresh_debug_marks(cx);
+                self.warm_lsp(cx);
                 // Setting the text moves focus to the editor: it goes back to
                 // where it was, or where it belongs if this is the active tab.
                 let grab = self

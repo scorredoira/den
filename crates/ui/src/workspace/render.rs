@@ -412,7 +412,7 @@ impl Workspace {
                                 }
                                 let workspace = workspace.clone();
                                 let editor = editor.clone();
-                                window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, cx| {
+                                window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
                                     if phase != DispatchPhase::Capture || !event.modifiers.platform || !bounds.contains(&event.position) {
                                         return;
                                     }

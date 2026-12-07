@@ -164,6 +164,8 @@ pub fn request(task: &Path, path: &Path, text: &str, line: u32, column: u32, op:
         LspOp::Completion => Response::Completions { server: None, list: 0, items: Vec::new(), incomplete: false },
         LspOp::SignatureHelp => Response::Signature(None),
         LspOp::Symbols => Response::Symbols { server: None, symbols: Vec::new() },
+        LspOp::Warm => Response::Ok,
+        LspOp::Hover => Response::Hover(None),
         _ => Response::Lsp { server: None, locations: Vec::new() },
     };
     let Some((language, language_id)) = language(path) else {
@@ -173,6 +175,24 @@ pub fn request(task: &Path, path: &Path, text: &str, line: u32, column: u32, op:
     let Some(server) = server(language, &root)? else {
         return Ok(none());
     };
+    if op == LspOp::Warm {
+        let opened = {
+            let mut open = server.open.lock().unwrap();
+            if open.as_ref().is_none_or(|(open_path, ..)| open_path != path) {
+                server.sync(&mut open, path, text, language_id)?;
+                true
+            } else {
+                false
+            }
+        };
+        if opened {
+            // Ask for document symbols once so lazy servers (notably tsserver)
+            // parse and load the project before the first completion.
+            let params = json!({ "textDocument": { "uri": uri(path) } });
+            let _ = server.request("textDocument/documentSymbol", params, REQUEST_TIMEOUT);
+        }
+        return Ok(Response::Ok);
+    }
     let line_text = text.lines().nth(line as usize).unwrap_or("");
     let mut params = json!({
         "textDocument": { "uri": uri(path) },
@@ -193,10 +213,15 @@ pub fn request(task: &Path, path: &Path, text: &str, line: u32, column: u32, op:
             params = json!({ "textDocument": { "uri": uri(path) } });
             "textDocument/documentSymbol"
         }
+        LspOp::Hover => "textDocument/hover",
+        LspOp::Warm => unreachable!(),
     };
     let result = ask(&server, language, path, text, language_id, method, params)?;
     if op == LspOp::SignatureHelp {
         return Ok(Response::Signature(server.signature(&result)));
+    }
+    if op == LspOp::Hover {
+        return Ok(Response::Hover(hover_contents(&result)));
     }
     if op == LspOp::Symbols {
         return Ok(Response::Symbols { server: Some(language.name.to_string()), symbols: server.symbols(&result, path, text) });
@@ -702,6 +727,7 @@ impl Server {
                     "textDocument": {
                         "synchronization": { "dynamicRegistration": false },
                         "definition": { "linkSupport": true },
+                        "hover": { "contentFormat": ["markdown", "plaintext"] },
                         "references": {},
                         "documentSymbol": { "hierarchicalDocumentSymbolSupport": true },
                         "formatting": {},
@@ -1119,6 +1145,32 @@ fn documentation(item: &Value) -> Option<String> {
         .or_else(|| documentation["value"].as_str())
         .map(|text| text.trim().to_string())
         .filter(|text| !text.is_empty())
+}
+
+/// The Markdown text of a `textDocument/hover` response (`MarkupContent`,
+/// `MarkedString` or a list of `MarkedString`s).
+fn hover_contents(result: &Value) -> Option<String> {
+    fn one(value: &Value) -> Option<String> {
+        if let Some(text) = value.as_str() {
+            let trimmed = text.trim();
+            return (!trimmed.is_empty()).then(|| trimmed.to_string());
+        }
+        let text = value["value"].as_str()?.trim();
+        if text.is_empty() {
+            return None;
+        }
+        if let Some(language) = value["language"].as_str() {
+            return Some(format!("```{language}\n{text}\n```"));
+        }
+        Some(text.to_string())
+    }
+    let contents = result.get("contents")?;
+    let text = match contents {
+        Value::Array(items) => items.iter().filter_map(one).collect::<Vec<_>>().join("\n\n"),
+        other => one(other)?,
+    };
+    let trimmed = text.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
 /// Start, in characters, of the identifier that ends at `column`.
@@ -1572,5 +1624,19 @@ mod tests {
         assert_eq!(project_root(&GO, &dir, &dir.join("svc/sub/x.go")), dir.join("svc"));
         assert_eq!(project_root(&TYPESCRIPT, &dir, &dir.join("web/x.ts")), dir);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_hover_contents() {
+        assert_eq!(hover_contents(&Value::Null), None);
+        assert_eq!(
+            hover_contents(&json!({ "contents": { "kind": "markdown", "value": "  ```ts\nlet b: number\n```  " } })).as_deref(),
+            Some("```ts\nlet b: number\n```"),
+        );
+        assert_eq!(
+            hover_contents(&json!({ "contents": [{ "language": "go", "value": "func Foo()" }, "Does foo."] })).as_deref(),
+            Some("```go\nfunc Foo()\n```\n\nDoes foo."),
+        );
+        assert_eq!(hover_contents(&json!({ "contents": "   " })), None);
     }
 }

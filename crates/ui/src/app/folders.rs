@@ -145,11 +145,18 @@ impl Den {
             prompt: Some(prompt.into()),
         });
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = paths.await else {
-                return;
-            };
-            if let Some(path) = paths.into_iter().next() {
-                this.update_in(cx, |this, window, cx| then(this, path, window, cx)).ok();
+            match paths.await {
+                Ok(Ok(Some(paths))) => {
+                    if let Some(path) = paths.into_iter().next() {
+                        this.update_in(cx, |this, window, cx| then(this, path, window, cx)).ok();
+                    }
+                }
+                // If macOS's NSOpenPanel couldn't open (e.g. Den.app was
+                // replaced on disk while running), fall back to Den's picker.
+                Ok(Err(_)) => {
+                    this.update_in(cx, |this, window, cx| this.open_folder_picker(LOCAL.into(), window, cx)).ok();
+                }
+                _ => {}
             }
         })
         .detach();

@@ -55,7 +55,7 @@ fn without_keys(id: &str) -> Option<String> {
 
 /// `keys` (`secondary-shift-p`) as this platform writes them, as code.
 fn keys(keys: &str) -> String {
-    match Keystroke::parse(keys) {
+    match Keystroke::parse_with_os(keys, crate::shortcuts::host_os()) {
         Ok(keystroke) => format!("`{}`", Kbd::format(&keystroke)),
         Err(_) => format!("`{keys}`"),
     }
