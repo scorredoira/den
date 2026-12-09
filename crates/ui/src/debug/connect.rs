@@ -3,6 +3,38 @@
 
 use super::*;
 
+/// How long a launched command's terminal can stay idle before deciding the
+/// command ended without listening: brief once seen running (long enough to
+/// cross a gap between chained commands or a shell profile), longer if never
+/// caught busy (a command that fails immediately or isn't found).
+const IDLE_AFTER_RUN: Duration = Duration::from_millis(400);
+const IDLE_NEVER_RAN: Duration = Duration::from_secs(2);
+
+#[derive(Default)]
+struct LaunchWatch {
+    term: Option<TermId>,
+    seen_running: bool,
+    idle_since: Option<Instant>,
+}
+
+impl LaunchWatch {
+    fn observe(&mut self, term: TermId, busy: bool, now: Instant) -> bool {
+        if self.term != Some(term) {
+            self.term = Some(term);
+            self.seen_running = false;
+            self.idle_since = None;
+        }
+        if busy {
+            self.seen_running = true;
+            self.idle_since = None;
+            return false;
+        }
+        let since = *self.idle_since.get_or_insert(now);
+        let limit = if self.seen_running { IDLE_AFTER_RUN } else { IDLE_NEVER_RAN };
+        now.duration_since(since) >= limit
+    }
+}
+
 impl Debugger {
     // ---- launching ----
 
@@ -200,11 +232,13 @@ impl Debugger {
 
     /// The terminal the command of `session` went to, once it is known.
     pub fn set_terminal(&mut self, session: u64, term: Option<TermId>, cx: &mut Context<Self>) {
-        if let Some((_, interrupt)) = self.term_unknown.take_if(|(unknown, _)| *unknown == session)
-            && interrupt
-            && let Some(term) = term
-        {
-            cx.emit(DebugEvent::Interrupt { term });
+        if let Some((_, interrupt)) = self.term_unknown.take_if(|(unknown, _)| *unknown == session) {
+            if interrupt && let Some(term) = term {
+                cx.emit(DebugEvent::Interrupt { term });
+            } else if term.is_none() && self.status != Status::Idle {
+                self.fail_session(session, "Couldn't open the debugger's terminal".into(), cx);
+                return;
+            }
         }
         if term.is_some() && term != self.term {
             self.term = term;
@@ -246,12 +280,8 @@ impl Debugger {
                 port = free;
                 *line = line.replace("${port}", &free.to_string());
             }
-            // Seen running in its terminal: once the terminal is idle again,
-            // the program ended without listening. Until a new terminal is
-            // known, `term` is the one before.
-            let mut seen_running = false;
+            let mut watch = LaunchWatch::default();
             let mut waited: Option<Instant> = None;
-            let mut watched = None;
             let mut last_read = Instant::now();
             loop {
                 let (tx, rx) = smol::channel::unbounded::<RelayUpdate>();
@@ -263,7 +293,10 @@ impl Debugger {
                         return;
                     }
                     Err(error) => {
-                        let Ok((gone, term)) = this.update(cx, |this, _| (this.generation != generation, this.term)) else {
+                        let Ok((gone, term, launched, pending_term)) = this.update(cx, |this, _| {
+                            let pending = this.term_unknown.is_some_and(|(unknown, _)| unknown == generation);
+                            (this.generation != generation, this.term, this.launched, pending)
+                        }) else {
                             return;
                         };
                         if gone {
@@ -308,16 +341,19 @@ impl Debugger {
                             }
                             continue;
                         }
-                        if term != watched {
-                            watched = term;
-                            seen_running = false;
-                        }
-                        if busy {
-                            seen_running = true;
+                        if launched && !pending_term
+                            && let Some(term) = term
+                        {
+                            if watch.observe(term, busy, Instant::now()) {
+                                this.update(cx, |this, cx| {
+                                    let error = format!("The program ended without listening on port {port}: see its terminal");
+                                    this.fail_session(generation, error, cx)
+                                })
+                                .ok();
+                                return;
+                            }
                             // what the command says it's doing (building an app takes a while)
-                            if let Some(term) = term
-                                && last_read.elapsed() >= PROGRESS_POLL
-                            {
+                            if busy && last_read.elapsed() >= PROGRESS_POLL {
                                 last_read = Instant::now();
                                 if let Ok(Response::Text(text)) = client.request(Request::TermRead { term, lines: 8 }).await
                                     && let Some(line) = text.lines().rev().map(str::trim).find(|line| !line.is_empty())
@@ -332,13 +368,6 @@ impl Debugger {
                                     .ok();
                                 }
                             }
-                        } else if seen_running {
-                            this.update(cx, |this, cx| {
-                                let error = format!("The program ended without listening on port {port}: see its terminal");
-                                this.fail_session(generation, error, cx)
-                            })
-                            .ok();
-                            return;
                         }
                         // a command still at work (a build) is waited for; Stop ends it
                         if started.elapsed() > CONNECT_TIMEOUT && !busy {
@@ -817,5 +846,46 @@ impl Debugger {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn fast_exiting_command_fails_even_if_never_caught_busy() {
+        let mut watch = LaunchWatch::default();
+        let t0 = Instant::now();
+        assert!(!watch.observe(1, false, t0));
+        assert!(!watch.observe(1, false, t0 + IDLE_NEVER_RAN - Duration::from_millis(1)));
+        assert!(watch.observe(1, false, t0 + IDLE_NEVER_RAN));
+    }
+
+    #[test]
+    fn command_seen_running_tolerates_brief_gap_then_fails_when_idle() {
+        let mut watch = LaunchWatch::default();
+        let t0 = Instant::now();
+        assert!(!watch.observe(1, true, t0));
+        // Brief idle gap between chained commands or shell profile subcommands.
+        assert!(!watch.observe(1, false, t0 + Duration::from_millis(100)));
+        assert!(!watch.observe(1, false, t0 + Duration::from_millis(250)));
+        assert!(!watch.observe(1, true, t0 + Duration::from_millis(300)));
+        // Now the command actually finishes.
+        let t1 = t0 + Duration::from_millis(500);
+        assert!(!watch.observe(1, false, t1));
+        assert!(!watch.observe(1, false, t1 + IDLE_AFTER_RUN - Duration::from_millis(1)));
+        assert!(watch.observe(1, false, t1 + IDLE_AFTER_RUN));
+    }
+
+    #[test]
+    fn switching_terminals_resets_watch_state() {
+        let mut watch = LaunchWatch::default();
+        let t0 = Instant::now();
+        assert!(!watch.observe(1, true, t0));
+        assert!(!watch.observe(2, false, t0 + Duration::from_millis(100)));
+        assert!(!watch.observe(2, false, t0 + Duration::from_millis(100) + IDLE_AFTER_RUN));
+        assert!(watch.observe(2, false, t0 + Duration::from_millis(100) + IDLE_NEVER_RAN));
     }
 }
