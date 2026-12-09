@@ -38,9 +38,23 @@ pub fn agents_moved(dir: PathBuf) {
     *AGENTS.lock().unwrap() = Some(dir);
 }
 
+/// On macOS the agent is an app of its own in Den.app's `Contents/Helpers`:
+/// macOS keeps what it was allowed by its bundle id.
+pub const AGENT_APP: &str = "Den Agent.app";
+
 /// Connects to the local agent, starting it if needed.
 pub fn connect() -> Result<Arc<Client>> {
-    Client::connect_local(&agents_dir()?.join(proto::AGENT_BIN))
+    let dir = agents_dir()?;
+    // A development build has it next to the app.
+    if cfg!(target_os = "macos")
+        && let Some(contents) = dir.parent()
+    {
+        let helper = contents.join("Helpers").join(AGENT_APP).join("Contents/MacOS").join(proto::AGENT_BIN);
+        if helper.is_file() {
+            return Client::connect_local(&helper);
+        }
+    }
+    Client::connect_local(&dir.join(proto::AGENT_BIN))
 }
 
 struct AgentBackend {

@@ -30,18 +30,24 @@ short_version="${version%%-*}"
 build="$(git -C "$dir" rev-parse --short HEAD 2>/dev/null || echo 0)"
 app="$dir/target/release/Den.app"
 rm -rf "$app"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp "$dir/target/release/den" "$dir/target/release/den-agent" "$app/Contents/MacOS/"
+# The agent is an app of its own inside Den's: macOS keeps what it was
+# allowed (the Documents folder, say) by its bundle id, whatever copy of it
+# runs (see `stable_copy` in crates/client).
+helper="$app/Contents/Helpers/Den Agent.app"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$helper/Contents/MacOS"
+cp "$dir/target/release/den" "$app/Contents/MacOS/"
+cp "$dir/target/release/den-agent" "$helper/Contents/MacOS/"
 [ "$linux_built" = 1 ] && [ -f "$linux" ] && cp "$linux" "$app/Contents/Resources/den-agent-linux-x86_64"
 cp "$dir/packaging/macos/den.icns" "$app/Contents/Resources/"
 sed -e "s/@VERSION@/$short_version/" -e "s/@BUILD@/$build/" "$dir/packaging/macos/Info.plist" > "$app/Contents/Info.plist"
+sed -e "s/@VERSION@/$short_version/" -e "s/@BUILD@/$build/" "$dir/packaging/macos/Agent-Info.plist" > "$helper/Contents/Info.plist"
 
 # With a certificate (Developer ID or Apple Development) the app has a stable
 # identity and macOS doesn't ask for permissions again on every install;
 # without one, it's signed locally (ad hoc), which is enough for this Mac.
 identity="$(security find-identity -v -p codesigning 2>/dev/null \
   | sed -n 's/.*"\(Developer ID Application[^"]*\)".*/\1/p;s/.*"\(Apple Development[^"]*\)".*/\1/p' | head -1)"
-codesign --force --sign "${identity:--}" "$app/Contents/MacOS/den-agent"
+codesign --force --sign "${identity:--}" "$helper"
 codesign --force --sign "${identity:--}" "$app"
 echo "signed: ${identity:-ad hoc}"
 

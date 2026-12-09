@@ -403,7 +403,7 @@ fn sign_locally(bundle: &Path) -> Result<()> {
     let Some(identity) = signing_identity(&identities) else {
         return Ok(());
     };
-    run(Command::new("codesign").args(["--force", "--sign", &identity]).arg(bundle.join("Contents/MacOS/den-agent")))?;
+    run(Command::new("codesign").args(["--force", "--sign", &identity]).arg(bundle.join("Contents/Helpers").join(crate::agent::AGENT_APP)))?;
     run(Command::new("codesign").args(["--force", "--sign", &identity]).arg(bundle))
 }
 

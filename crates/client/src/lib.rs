@@ -143,26 +143,73 @@ fn stable_copy(agent_bin: &Path, state_dir: &Path) -> Result<std::path::PathBuf>
 /// What a copy is called while it's being made.
 const PARTIAL: &str = ".part";
 
-/// The copy of `agent_bin` in `dir`, made if it isn't there.
+/// The copy of `agent_bin` in `dir`, made if it isn't there. An agent that
+/// is an app of its own (on macOS, `Den Agent.app` in Den.app) is copied
+/// whole, as `den-agent-…app`: macOS keeps what it was allowed (the
+/// Documents folder, say) by the app's bundle id; a bare binary's by its
+/// path, which each build's copy changes.
 fn copy_agent(agent_bin: &Path, dir: &Path) -> Result<PathBuf> {
     let id = fingerprint(agent_bin)?;
-    let name = format!("den-agent-{PROTOCOL}-{id}{}", std::env::consts::EXE_SUFFIX);
+    let bundle = app_bundle(agent_bin);
+    let name = match bundle {
+        Some(_) => format!("den-agent-{PROTOCOL}-{id}.app"),
+        None => format!("den-agent-{PROTOCOL}-{id}{}", std::env::consts::EXE_SUFFIX),
+    };
     let copy = dir.join(&name);
     if !copy.exists() {
         // Each instance of the app copies to a file of its own: two may
         // start at once.
         let partial = dir.join(format!("{name}.{}{PARTIAL}", std::process::id()));
-        std::fs::copy(agent_bin, &partial)?;
+        match bundle {
+            Some(bundle) => copy_bundle(bundle, &partial)?,
+            None => {
+                std::fs::copy(agent_bin, &partial)?;
+            }
+        }
         // The other one's may be there already, and running (Windows can't
         // replace it then): it's the same.
         if let Err(err) = std::fs::rename(&partial, &copy) {
-            let _ = std::fs::remove_file(&partial);
+            remove_entry(&partial);
             if !copy.exists() {
                 return Err(err.into());
             }
         }
     }
-    Ok(copy)
+    match bundle {
+        Some(bundle) => Ok(copy.join(agent_bin.strip_prefix(bundle)?)),
+        None => Ok(copy),
+    }
+}
+
+/// The app `exe` is the executable of (`X.app/Contents/MacOS/exe`), if any.
+fn app_bundle(exe: &Path) -> Option<&Path> {
+    let macos = exe.parent()?;
+    let contents = macos.parent()?;
+    let bundle = contents.parent()?;
+    let is_app = macos.file_name()? == "MacOS"
+        && contents.file_name()? == "Contents"
+        && bundle.extension().is_some_and(|extension| extension == "app");
+    is_app.then_some(bundle)
+}
+
+/// Copies an app with `ditto`, which keeps its signature valid.
+fn copy_bundle(bundle: &Path, to: &Path) -> Result<()> {
+    remove_entry(to);
+    let status = std::process::Command::new("ditto").arg(bundle).arg(to).status()?;
+    if !status.success() {
+        remove_entry(to);
+        bail!("could not copy {}", bundle.display());
+    }
+    Ok(())
+}
+
+/// Deletes a file, or a folder and what's in it.
+fn remove_entry(path: &Path) {
+    if path.is_dir() {
+        let _ = std::fs::remove_dir_all(path);
+    } else {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 /// A binary's fingerprint (`proto::build_id`), remembered while its size and
@@ -193,8 +240,8 @@ fn remove_other_copies(dir: &Path, copy: &Path) -> Result<()> {
                 .metadata()
                 .and_then(|metadata| metadata.modified())
                 .is_ok_and(|modified| modified.elapsed().unwrap_or_default() < Duration::from_secs(600));
-        if entry.path() != copy && !copying {
-            let _ = std::fs::remove_file(entry.path());
+        if !copy.starts_with(entry.path()) && !copying {
+            remove_entry(&entry.path());
         }
     }
     Ok(())
@@ -975,6 +1022,35 @@ mod tests {
         remove_other_copies(&agents, &second).unwrap();
         assert!(!first.exists(), "the old copy is deleted");
         assert!(in_flight.exists(), "another instance's copy in progress is left alone");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// An agent that is an app of its own is copied whole, and its copy is
+    /// kept while it's the one in use.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn an_app_is_copied_whole() {
+        let dir = std::env::temp_dir().join(format!("den-app-copy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let agents = dir.join("agents");
+        std::fs::create_dir_all(&agents).unwrap();
+        let app = dir.join("Den Agent.app");
+        std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
+        std::fs::write(app.join("Contents/Info.plist"), "plist").unwrap();
+        let bin = app.join("Contents/MacOS/den-agent");
+        std::fs::write(&bin, "agent").unwrap();
+        let old = agents.join("den-agent-x-old");
+        std::fs::write(&old, "an older build's").unwrap();
+        let copy = copy_agent(&bin, &agents).unwrap();
+        assert!(copy.ends_with("Contents/MacOS/den-agent"));
+        let bundle = copy.parent().unwrap().parent().unwrap().parent().unwrap();
+        assert_eq!(bundle.parent().unwrap(), agents);
+        assert!(bundle.extension().is_some_and(|extension| extension == "app"));
+        assert_eq!(std::fs::read(bundle.join("Contents/Info.plist")).unwrap(), b"plist");
+        assert_eq!(std::fs::read(&copy).unwrap(), b"agent");
+        remove_other_copies(&agents, &copy).unwrap();
+        assert!(copy.exists(), "the copy in use stays");
+        assert!(!old.exists(), "the older build's is deleted");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

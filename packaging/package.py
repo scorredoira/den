@@ -40,8 +40,16 @@ def package(target, agent, output, binaries=None):
         bindir = resources = stage
     bindir.mkdir(parents=True, exist_ok=True)
     resources.mkdir(parents=True, exist_ok=True)
-    for name in ("den", "den-agent"):
-        shutil.copy2(binaries / (name + suffix), bindir)
+    if platform == "macos":
+        # The agent is an app of its own inside Den's: macOS keeps what it
+        # was allowed by its bundle id, whatever copy of it runs.
+        helper = app / "Contents/Helpers/Den Agent.app"
+        (helper / "Contents/MacOS").mkdir(parents=True)
+        shutil.copy2(binaries / "den", bindir)
+        shutil.copy2(binaries / "den-agent", helper / "Contents/MacOS")
+    else:
+        for name in ("den", "den-agent"):
+            shutil.copy2(binaries / (name + suffix), bindir)
     shutil.copy2(agent, resources / "den-agent-linux-x86_64")
     shutil.copy2(ROOT / "LICENSE", resources)
     shutil.copy2(ROOT / "README.md", resources)
@@ -58,10 +66,13 @@ def package(target, agent, output, binaries=None):
         build = os.environ.get("GITHUB_RUN_NUMBER", "1")
         plist = plistlib.loads(template.replace("@VERSION@", version().split("-")[0]).replace("@BUILD@", build).encode())
         (app / "Contents/Info.plist").write_bytes(plistlib.dumps(plist))
+        template = (ROOT / "packaging/macos/Agent-Info.plist").read_text()
+        plist = plistlib.loads(template.replace("@VERSION@", version().split("-")[0]).replace("@BUILD@", build).encode())
+        (helper / "Contents/Info.plist").write_bytes(plistlib.dumps(plist))
         shutil.copy2(ROOT / "packaging/macos/den.icns", resources)
         # Ad hoc signing works without Apple credentials. This is deliberately
         # not a Developer ID/notarized distribution; README explains first open.
-        for path in (bindir / "den-agent", app):
+        for path in (helper, app):
             subprocess.run(["codesign", "--force", "--sign", "-", str(path)], check=True)
         subprocess.run(["codesign", "--verify", "--deep", "--strict", str(app)], check=True)
         archive = output / f"{label}.zip"
