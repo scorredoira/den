@@ -619,8 +619,9 @@ mod tests {
             .unwrap();
         let group = leader.id();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        // The shell's child is a copy of the shell until it runs `sleep`.
         let mut children = Vec::new();
-        while children.is_empty() && std::time::Instant::now() < deadline {
+        while !children.iter().any(|(_, _, args)| args == "sleep 31") && std::time::Instant::now() < deadline {
             children = super::processes().into_iter().filter(|(pid, pgid, _)| *pgid == group && *pid != group).collect();
         }
         unsafe { libc::killpg(group as libc::pid_t, libc::SIGKILL) };
