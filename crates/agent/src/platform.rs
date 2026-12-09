@@ -136,11 +136,13 @@ mod windows {
 pub use windows::*;
 
 /// Current directory of a process, via `proc_pidinfo(PROC_PIDVNODEPATHINFO)`.
+/// Returns `None` if the directory was unlinked or replaced at the same path
+/// (same path string, different device or inode).
 #[cfg(target_os = "macos")]
 pub fn process_cwd(pid: u32) -> Option<PathBuf> {
     use std::{
         ffi::{CStr, c_int, c_void},
-        os::unix::ffi::OsStrExt as _,
+        os::unix::{ffi::OsStrExt as _, fs::MetadataExt as _},
     };
 
     unsafe extern "C" {
@@ -148,7 +150,8 @@ pub fn process_cwd(pid: u32) -> Option<PathBuf> {
     }
     const PROC_PIDVNODEPATHINFO: c_int = 9;
     // `struct proc_vnodepathinfo`: two `vnode_info_path` (current directory and
-    // root), each with a 152-byte `vnode_info` and a 1024-byte path.
+    // root), each with a 152-byte `vnode_info` (`vinfo_stat` first: `vst_dev`
+    // at 0..4, `vst_ino` at 8..16) and a 1024-byte path.
     const VNODE_INFO: usize = 152;
     const PATH_MAX: usize = 1024;
     let mut buffer = [0u8; 2 * (VNODE_INFO + PATH_MAX)];
@@ -166,13 +169,32 @@ pub fn process_cwd(pid: u32) -> Option<PathBuf> {
     }
     let path = CStr::from_bytes_until_nul(&buffer[VNODE_INFO..VNODE_INFO + PATH_MAX]).ok()?;
     let path = std::ffi::OsStr::from_bytes(path.to_bytes());
-    (!path.is_empty()).then(|| PathBuf::from(path))
+    if path.is_empty() {
+        return None;
+    }
+    let dev = u32::from_ne_bytes(buffer[0..4].try_into().ok()?);
+    let ino = u64::from_ne_bytes(buffer[8..16].try_into().ok()?);
+    let meta = std::fs::metadata(path).ok()?;
+    if meta.dev() as u32 != dev || meta.ino() != ino {
+        return None;
+    }
+    Some(PathBuf::from(path))
 }
 
-/// Current directory of a process.
+/// Current directory of a process. Returns `None` if it was unlinked or
+/// replaced at the same path.
 #[cfg(target_os = "linux")]
 pub fn process_cwd(pid: u32) -> Option<PathBuf> {
-    std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
+    use std::os::unix::fs::MetadataExt as _;
+
+    let link = format!("/proc/{pid}/cwd");
+    let path = std::fs::read_link(&link).ok()?;
+    let live = std::fs::metadata(&link).ok()?;
+    let at_path = std::fs::metadata(&path).ok()?;
+    if live.dev() != at_path.dev() || live.ino() != at_path.ino() {
+        return None;
+    }
+    Some(path)
 }
 
 /// Executable of a process, via `proc_pidpath`: it changes on `exec`.
@@ -637,6 +659,34 @@ mod tests {
         let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
         let read = super::process_cwd(std::process::id()).map(|path| path.canonicalize().unwrap());
         assert_eq!(read, Some(cwd));
+    }
+
+    #[test]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn detects_replaced_cwd() {
+        let parent = tempfile::tempdir().unwrap();
+        let work = parent.path().join("work");
+        std::fs::create_dir(&work).unwrap();
+        let expected = work.canonicalize().unwrap();
+
+        let mut child = std::process::Command::new("sleep")
+            .arg("60")
+            .current_dir(&work)
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+
+        let before = super::process_cwd(pid).map(|path| path.canonicalize().unwrap());
+        assert_eq!(before, Some(expected));
+
+        // Remove and recreate the directory at the same path (new inode).
+        std::fs::remove_dir(&work).unwrap();
+        std::fs::create_dir(&work).unwrap();
+
+        let after = super::process_cwd(pid);
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(after, None);
     }
 
     #[test]

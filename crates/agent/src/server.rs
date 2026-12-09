@@ -666,7 +666,16 @@ fn handle(state: &Shared, conn: ConnId, request: Request) -> Result<Reply> {
         Request::TermCwd { term } => {
             let entry = state.locked().term(term)?;
             let entry = entry.locked();
-            let cwd = entry.pty.foreground_pid().and_then(platform::process_cwd).or_else(|| Some(entry.cwd.path.clone()));
+            // On macOS/Linux, `process_cwd` is authoritative: `None` means the
+            // process's cwd was unlinked or replaced, so don't mask it with the
+            // stale initial path.
+            let cwd = match entry.pty.foreground_pid() {
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
+                Some(pid) => platform::process_cwd(pid),
+                #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+                Some(pid) => platform::process_cwd(pid).or_else(|| Some(entry.cwd.path.clone())),
+                None => Some(entry.cwd.path.clone()),
+            };
             now(Response::Path(cwd))
         }
     }

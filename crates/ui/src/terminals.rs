@@ -14,7 +14,7 @@ use crate::menu::PanelItems as _;
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
-    path::PathBuf,
+    path::{Path, PathBuf},
     rc::Rc,
     sync::{Arc, Mutex},
 };
@@ -525,9 +525,9 @@ impl TerminalArea {
         })
     }
 
-    /// Runs `line` in the shell of terminal `term` when it's still open, or
-    /// of a new tab, and shows it without taking the focus. Resolves to the
-    /// terminal it runs in.
+    /// Runs `line` in the shell of terminal `term` when it's still open and in
+    /// the workspace folder, or of a new tab, and shows it without taking the
+    /// focus. Resolves to the terminal it runs in.
     pub fn run_line(
         &mut self,
         term: Option<TermId>,
@@ -535,13 +535,48 @@ impl TerminalArea {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<Option<TermId>> {
-        if let Some(term) = term
-            && self.type_line(term, &line, cx)
-        {
-            self.select(term, cx);
-            return Task::ready(Some(term));
-        }
-        self.open_running(Place::NewTab, None, Some(line), false, window, cx)
+        let reuse = term.filter(|term| self.is_open(*term, cx));
+        let Some(client) = self.client.clone() else {
+            if let Some(term) = reuse
+                && self.type_line(term, &line, cx)
+            {
+                self.select(term, cx);
+                return Task::ready(Some(term));
+            }
+            return self.open_running(Place::NewTab, None, Some(line), false, window, cx);
+        };
+        let Some(term) = reuse else {
+            return self.open_running(Place::NewTab, None, Some(line), false, window, cx);
+        };
+        let (cwd, local) = (self.cwd.clone(), self.local);
+        cx.spawn_in(window, async move |this, cx| {
+            if in_workspace(agent::cwd(&client, term).await.ok().flatten(), &cwd, local)
+                && this
+                    .update(cx, |this, cx| {
+                        if this.type_line(term, &line, cx) {
+                            this.select(term, cx);
+                            return true;
+                        }
+                        false
+                    })
+                    .unwrap_or(false)
+            {
+                return Some(term);
+            }
+            let open = this.update_in(cx, |this, window, cx| {
+                this.open_running(Place::NewTab, None, Some(line), false, window, cx)
+            });
+            match open {
+                Ok(task) => task.await,
+                Err(_) => None,
+            }
+        })
+    }
+
+    fn is_open(&self, term: TermId, cx: &App) -> bool {
+        self.views
+            .get(&term)
+            .is_some_and(|view| !view.read(cx).terminal().read(cx).exited())
     }
 
     /// Types `line` and Enter in the shell of terminal `term`, if it's here
@@ -558,9 +593,9 @@ impl TerminalArea {
     }
 
     /// Runs `line` in the shell of the debugger's terminal, which its console
-    /// draws: `term` when it's that one and still open, or a new one. The one
-    /// before, still running something, is closed with it. Resolves to the
-    /// terminal it runs in.
+    /// draws: `term` when it's that one, still open and in the workspace
+    /// folder, or a new one. The one before, still running something or in a
+    /// stale folder, is closed with it. Resolves to the terminal it runs in.
     pub fn run_debug(
         &mut self,
         term: Option<TermId>,
@@ -568,21 +603,38 @@ impl TerminalArea {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<Option<TermId>> {
-        if let Some(term) = term.filter(|term| Some(*term) == self.debug_term)
-            && self.type_line(term, &line, cx)
-        {
-            return Task::ready(Some(term));
-        }
-        if let Some(before) = self.debug_term {
-            self.close_term(before, window, cx);
-        }
+        let reuse = term.filter(|term| Some(*term) == self.debug_term && self.is_open(*term, cx));
         let Some(client) = self.client.clone() else {
+            if let Some(term) = reuse
+                && self.type_line(term, &line, cx)
+            {
+                return Task::ready(Some(term));
+            }
             self.error("No agent: can't open terminals".into(), cx);
             return Task::ready(None);
         };
-        let (group, cwd) = (self.group.clone(), self.cwd.clone());
+        if reuse.is_none()
+            && let Some(before) = self.debug_term
+        {
+            self.close_term(before, window, cx);
+        }
+        let (group, cwd, local) = (self.group.clone(), self.cwd.clone(), self.local);
         let size = self.body_size.get().map_or((80, 24), |size| grid_for(size, window, cx));
         cx.spawn_in(window, async move |this, cx| {
+            if let Some(term) = reuse {
+                if in_workspace(agent::cwd(&client, term).await.ok().flatten(), &cwd, local)
+                    && this
+                        .update(cx, |this, cx| Some(term) == this.debug_term && this.type_line(term, &line, cx))
+                        .unwrap_or(false)
+                {
+                    return Some(term);
+                }
+                let _ = this.update_in(cx, |this, window, cx| {
+                    if let Some(before) = this.debug_term {
+                        this.close_term(before, window, cx);
+                    }
+                });
+            }
             let result = agent::create(client, group, cwd, size, cx).await;
             this.update_in(cx, |this, window, cx| {
                 let (term, terminal) = match result {
@@ -1798,10 +1850,47 @@ fn layout_glyph(tree: &Tree, active: TermId, lit: bool, cx: &App) -> AnyElement 
     div().flex_none().w(px(15.)).h(px(11.)).flex().child(cell(tree, active, lit, cx)).into_any_element()
 }
 
+/// Whether a reused terminal's current folder still matches the workspace's.
+/// `None` means the shell's folder was deleted or replaced; a local workspace
+/// also compares canonicalized paths so symlinked roots (e.g. `/var` vs
+/// `/private/var` on macOS) still reuse their terminal.
+fn in_workspace(actual: Option<PathBuf>, expected: &Path, local: bool) -> bool {
+    let Some(actual) = actual else {
+        return false;
+    };
+    if actual == expected {
+        return true;
+    }
+    if !local {
+        return false;
+    }
+    match (std::fs::canonicalize(&actual), std::fs::canonicalize(expected)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+
+    #[test]
+    fn reused_terminal_must_still_be_in_workspace() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        std::fs::create_dir(&root).unwrap();
+        let other = dir.path().join("other");
+        std::fs::create_dir(&other).unwrap();
+
+        assert!(in_workspace(Some(root.clone()), &root, true));
+        assert!(in_workspace(Some(root.clone()), &root, false));
+        assert!(!in_workspace(None, &root, true));
+        assert!(!in_workspace(Some(other), &root, true));
+
+        let canonical = std::fs::canonicalize(&root).unwrap();
+        assert!(in_workspace(Some(canonical), &root, true));
+    }
 
     /// A terminal that couldn't be attached leaves its tab, not the others:
     /// a split keeps the rest, and one left with none goes.
