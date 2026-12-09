@@ -44,9 +44,13 @@ pub fn is_blocked(lines: &[String]) -> bool {
     if has(&whole, "do you want to proceed?") && option(&["1. yes", "yes", "2. yes", "2. no", "3. no"]) {
         return true;
     }
-    // Other dialogs from older versions; not with the input box empty.
-    let empty_prompt = lines.iter().any(|line| line.trim() == "❯");
-    if empty_prompt {
+    // Other dialogs from older versions; not with the input box there, empty
+    // or not: what it matches is then Claude's own text above it.
+    let input_box = lines.iter().enumerate().any(|(ix, line)| {
+        let line = line.trim();
+        line == "❯" || (line.starts_with('❯') && ix > 0 && is_rule(&lines[ix - 1]))
+    });
+    if input_box {
         return false;
     }
     (["do you want to", "would you like to"].iter().any(|ask| has(&whole, ask))
@@ -121,5 +125,21 @@ mod tests {
 ";
         assert!(!is_blocked(&lines(working)));
         assert!(!is_blocked(&lines("santiago ~ $ ls\nCargo.toml  src\nsantiago ~ $")));
+    }
+
+    /// Claude's answer quoting a question, with something typed in its input
+    /// box, isn't Claude asking.
+    #[test]
+    fn quoted_question_with_typed_input_is_not_blocked() {
+        let screen = "
+● Hecho. Ahora sale un diálogo:
+  «Do you want to save the changes you made to X?» con Save, Don't Save y Cancel.
+✻ Sautéed for 2m 7s · done 9:53
+──────────────────────────────────────────
+❯ /land
+──────────────────────────────────────────
+  ? for shortcuts
+";
+        assert!(!is_blocked(&lines(screen)));
     }
 }
