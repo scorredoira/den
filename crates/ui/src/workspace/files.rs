@@ -92,7 +92,7 @@ impl Workspace {
             save_lock: Default::default(),
             dirty: false,
             preview,
-            confirm_close: false,
+            asking_close: false,
             goto: None,
             select_to: None,
             grab_focus: true,
@@ -417,7 +417,6 @@ impl Workspace {
         let dirty = text.len() != file.saved.len() || text != file.saved.as_str();
         if dirty != file.dirty {
             file.dirty = dirty;
-            file.confirm_close = false;
             cx.notify();
         }
     }
@@ -728,7 +727,6 @@ impl Workspace {
                         if let Some(tab) = tab {
                             // The user may have kept typing while the write was in flight.
                             tab.dirty = *tab.editor.read(cx).text() != tab.saved;
-                            tab.confirm_close = false;
                             tab.preview = false;
                             tab.deleted = false;
                         }

@@ -288,7 +288,7 @@ mod tests {
                 assert_eq!(this.tabs[0].editor.read(cx).value(), "unsaved edit");
                 this.close(0, window, cx);
                 assert_eq!(this.tabs.len(), 1);
-                assert!(this.tabs[0].confirm_close);
+                assert!(this.tabs[0].asking_close);
             })
         });
     }

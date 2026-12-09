@@ -156,11 +156,8 @@ impl Workspace {
         let path = self.tabs[ix].path.clone();
         let other_view = (0..self.tabs.len()).find(|other| *other != ix && self.tabs[*other].view && self.tabs[*other].path == path);
         let tab = &mut self.tabs[ix];
-        if tab.dirty && !tab.confirm_close && other_view.is_none() {
-            tab.confirm_close = true;
-            self.message = Some("Unsaved changes: press Cmd-W again to close without saving".into());
-            cx.notify();
-            return;
+        if tab.dirty && other_view.is_none() {
+            return self.ask_close(ix, window, cx);
         }
         // The file stays open in its other view, which takes over.
         if tab.is_file()
@@ -204,6 +201,59 @@ impl Workspace {
                 cx.notify();
             }
         }
+    }
+
+    /// Closing a tab with unsaved changes asks in a dialog whether to save
+    /// them first, lose them, or keep the tab.
+    fn ask_close(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let tab = &mut self.tabs[ix];
+        if tab.asking_close {
+            return;
+        }
+        tab.asking_close = true;
+        let editor = tab.editor.clone();
+        // An untitled tab saved goes on as its file's: only losing it closes it.
+        let can_save = !tab.is_untitled();
+        let mut buttons = vec![PromptButton::new("Cancel"), PromptButton::new("Don't Save")];
+        if can_save {
+            buttons.push(PromptButton::new("Save"));
+        }
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &format!("Do you want to save the changes you made to {}?", file_name(&tab.path)),
+            Some("Your changes will be lost if you don't save them."),
+            &buttons,
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = answer.await;
+            let save = this.update_in(cx, |this, window, cx| {
+                let ix = this.tab_index(&editor)?;
+                this.tabs[ix].asking_close = false;
+                match answer {
+                    Ok(1) => {
+                        this.tabs[ix].dirty = false;
+                        this.close(ix, window, cx);
+                        None
+                    }
+                    Ok(2) => Some(this.save_tab(ix, cx)),
+                    _ => None,
+                }
+            });
+            let Ok(Some(save)) = save else {
+                return;
+            };
+            if !save.await {
+                return;
+            }
+            this.update_in(cx, |this, window, cx| {
+                if let Some(ix) = this.tab_index(&editor).filter(|ix| !this.tabs[*ix].dirty) {
+                    this.close(ix, window, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Takes an image no tab shows any more off the GPU, where gpui keeps

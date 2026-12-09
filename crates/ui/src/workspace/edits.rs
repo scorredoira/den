@@ -84,7 +84,6 @@ impl Workspace {
             None => {
                 tab.saved = text;
                 tab.dirty = *tab.editor.read(cx).text() != tab.saved;
-                tab.confirm_close = false;
                 self.message = None;
             }
             Some(error) => self.message = Some(format!("Couldn't save: {error}").into()),

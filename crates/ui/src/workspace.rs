@@ -202,8 +202,8 @@ struct FileTab {
     save_lock: Arc<smol::lock::Mutex<()>>,
     dirty: bool,
     preview: bool,
-    /// Cmd-W was already pressed once with unsaved changes.
-    confirm_close: bool,
+    /// Closing it with unsaved changes is asking whether to save them.
+    asking_close: bool,
     /// Where to put the cursor once loading finishes.
     goto: Option<Position>,
     /// And, with it, the other end of a range to select (`den show`).

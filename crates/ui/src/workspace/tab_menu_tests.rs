@@ -66,3 +66,25 @@ fn keep_open_pins_a_preview(cx: &mut TestAppContext) {
         assert!(!workspace.tabs[0].preview);
     });
 }
+
+/// Closing a tab with unsaved changes asks in a dialog: Cancel keeps it,
+/// asking only once however often it's closed; Don't Save closes it.
+#[gpui_kit::test]
+fn closing_unsaved_tab_asks(cx: &mut TestAppContext) {
+    let (workspace, cx) = workspace(cx, &["a.rs", "b.rs"], &["b.rs"]);
+    let close = |cx: &mut VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| workspace.close(1, window, cx));
+        cx.run_until_parked();
+    };
+    close(cx);
+    close(cx);
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt());
+    assert_eq!(names(&workspace, cx), ["a.rs", "b.rs"]);
+    close(cx);
+    cx.simulate_prompt_answer("Don't Save");
+    cx.run_until_parked();
+    assert_eq!(names(&workspace, cx), ["a.rs"]);
+}
