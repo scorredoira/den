@@ -2220,6 +2220,44 @@ mod palette_tests {
         assert!(!shown(cx, Panel::Terminals), "one open before");
     }
 
+    /// A `den doc` from a terminal of another workspace brings it to the
+    /// front; with Agents Switch Workspace off, the doc opens there and
+    /// the workspace in front, and the keyboard, stay.
+    #[gpui_kit::test]
+    fn agents_stay_behind_when_told(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(Config::default());
+        });
+        let (den, cx) = cx.add_window_view(|window, cx| Den::new(None, None, false, None, window, cx));
+        let key = |path: &str| super::TaskKey { host: super::LOCAL.into(), path: path.into() };
+        let doc = |title: &str| super::commands::Command {
+            id: 0,
+            args: vec!["doc".into(), title.into(), "text".into()],
+            cwd: "/one".into(),
+            term: Some(1),
+            group: Some("/one".into()),
+        };
+        cx.update(|window, cx| den.update(cx, |den, cx| den.activate(key("/one"), window, cx)));
+        cx.update(|window, cx| den.update(cx, |den, cx| den.activate(key("/two"), window, cx)));
+        cx.update(|window, cx| den.update(cx, |den, cx| den.command(super::LOCAL.into(), doc("first"), window, cx))).detach();
+        den.read_with(cx, |den, _| assert_eq!(den.active, Some(key("/one"))));
+
+        cx.update(|window, cx| den.update(cx, |den, cx| den.activate(key("/two"), window, cx)));
+        cx.update(|_, cx| Config::update(cx, |config| config.agents_stay_behind = true));
+        let focused = cx.update(|window, cx| {
+            den.update(cx, |den, cx| den.focus_handle.focus(window, cx));
+            window.focused(cx)
+        });
+        cx.update(|window, cx| den.update(cx, |den, cx| den.command(super::LOCAL.into(), doc("second"), window, cx))).detach();
+        den.read_with(cx, |den, cx| {
+            assert_eq!(den.active, Some(key("/two")));
+            let tabs = den.workspaces[&key("/one")].read(cx).tab_list(cx);
+            assert!(tabs.contains("second"), "{tabs}");
+        });
+        assert_eq!(cx.update(|window, cx| window.focused(cx)), focused);
+    }
+
     /// Settings from the command palette: the action reaches `Den` itself,
     /// which must not be in the middle of an update then.
     #[gpui_kit::test]

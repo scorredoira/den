@@ -35,6 +35,8 @@ In Den's terminals, more commands act on the workspace of the terminal they run 
 
 They are meant for coding agents: when `~/.claude` exists, the agent installs a Claude Code skill (`~/.claude/skills/den`) that tells Claude about them. Other agents can read `den --help`. A path that is also a command's name opens with `./`, as in `den ./tabs`.
 
+The commands that show something (`den show`, `den diff`, `den commit`, `den doc`, `den panel show`) bring their workspace to the front. With Settings > Workspaces > Agents Switch Workspace off, one from a workspace that isn't in front opens there and you stay where you are, the keyboard too: an agent finishing elsewhere doesn't take you away from what you're doing. `den workspace` always switches.
+
 Claude Code started in a terminal of den also connects to it as to an IDE, as in VS Code: each message carries the file in front in that workspace and what's selected in it (`⧉ 2 lines selected` under Claude's prompt), with no command. The agent of each machine listens for it at 127.0.0.1, announced in `~/.claude/ide/` and in the terminals' `CLAUDE_CODE_SSE_PORT`, so it works on servers too. Den doesn't show Claude's proposed edits as diffs to accept: when Claude asks before an edit, answer in the terminal (its prompt still says the changes opened in Den).
 
 ## Workspaces
