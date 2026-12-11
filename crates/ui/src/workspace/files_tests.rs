@@ -381,3 +381,44 @@ fn a_path_clicked_in_the_editor_opens(cx: &mut TestAppContext) {
     cx.run_until_parked();
     workspace.read_with(cx, |this, _| assert_eq!(this.active, Some(1)));
 }
+
+/// A link in rendered Markdown to `/the/whole/path` opens that file, not
+/// one under the task's root; `../` goes up from the document's folder;
+/// a folder of the task shows in the files panel instead of a tab.
+#[gpui_kit::test]
+fn markdown_links_open_absolute_paths_parents_and_folders(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = normalize(&dir.path().canonicalize().unwrap());
+    std::fs::create_dir_all(root.join("docs")).unwrap();
+    std::fs::create_dir_all(root.join("evidence")).unwrap();
+    std::fs::write(root.join("evidence/a.txt"), "a").unwrap();
+    std::fs::write(root.join("evidence/b.txt"), "b").unwrap();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_global(Config::default());
+    });
+    let (workspace, cx) = cx.add_window_view(|window, cx| {
+        let mut workspace = Workspace::new(root.clone(), None, true, "links-test".into(), window, cx);
+        workspace.hide_panel(Panel::Files, cx);
+        workspace.hide_panel(Panel::Terminals, cx);
+        workspace
+    });
+    let docs = root.join("docs");
+    let paths = |cx: &mut VisualTestContext| workspace.read_with(cx, |this, _| this.tabs.iter().map(|tab| tab.path.clone()).collect::<Vec<_>>());
+
+    let absolute = root.join("evidence/a.txt");
+    cx.update(|window, cx| workspace.update(cx, |this, cx| this.follow_link(&absolute.to_string_lossy(), &docs, window, cx)));
+    assert_eq!(paths(cx), std::slice::from_ref(&absolute));
+
+    cx.update(|window, cx| workspace.update(cx, |this, cx| this.follow_link("../evidence/b.txt", &docs, window, cx)));
+    assert_eq!(paths(cx), [absolute.clone(), root.join("evidence/b.txt")]);
+
+    // From the root, as on GitHub, if it isn't a path of its own.
+    cx.update(|window, cx| workspace.update(cx, |this, cx| this.follow_link("/evidence/a.txt", &docs, window, cx)));
+    assert_eq!(paths(cx).len(), 2);
+
+    let folder = root.join("evidence");
+    cx.update(|window, cx| workspace.update(cx, |this, cx| this.follow_link(&folder.to_string_lossy(), &docs, window, cx)));
+    assert_eq!(paths(cx).len(), 2, "a folder isn't a tab");
+    workspace.read_with(cx, |this, cx| assert!(this.is_shown(Panel::Files, cx)));
+}

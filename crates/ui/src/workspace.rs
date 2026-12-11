@@ -1102,8 +1102,9 @@ impl Workspace {
     }
 
     /// A link clicked in rendered Markdown: URLs go to the browser; paths
-    /// (relative to the file's folder, or to the task's root if they start with
-    /// `/`) open in a tab. Anchors (`#section`) are ignored.
+    /// (relative to the file's folder; starting with `/`, absolute if they
+    /// are, else relative to the task's root) open as a terminal opens them.
+    /// Anchors (`#section`) are ignored.
     fn follow_link(&mut self, url: &str, dir: &Path, window: &mut Window, cx: &mut Context<Self>) {
         // Cmd-click on text that isn't a link: a `path[:line[:column]]` or a
         // URL, like in a terminal, from the task's folder or the document's.
@@ -1111,8 +1112,7 @@ impl Workspace {
             match self.link_in(word, 0, dir) {
                 Some((ui_term::links::Link::Url(url), _)) => cx.open_url(&url),
                 Some((ui_term::links::Link::Path { path, line, column, end }, _)) => {
-                    let (from, to) = link_place(line, column, end);
-                    self.show(normalize(&path), from, to, true, window, cx);
+                    self.open_terminal_path(path, line, column, end, window, cx);
                 }
                 None => {}
             }
@@ -1134,13 +1134,20 @@ impl Workspace {
             _ => (path.clone(), fragment.strip_prefix('L').and_then(|line| line.parse::<u32>().ok())),
         };
         let path = match path.strip_prefix('/') {
-            Some(rest) => self.root.join(rest),
+            Some(rest) if !self.is_absolute_link(Path::new(&path)) => self.root.join(rest),
+            Some(_) => PathBuf::from(path),
             None => dir.join(path),
         };
-        match line {
-            Some(line) => self.open_at(normalize(&path), Position::new(line.saturating_sub(1), 0), window, cx),
-            None => self.open(normalize(&path), true, window, cx),
+        self.open_terminal_path(path, line, None, None, window, cx);
+    }
+
+    /// Whether a link's `/path` is that path and not one from the task's
+    /// root: it's inside the task, or here, it exists.
+    fn is_absolute_link(&self, path: &Path) -> bool {
+        if path.starts_with(&self.root) {
+            return true;
         }
+        self.local && path.exists()
     }
 
     /// The path (`path[:line[:column]]`) or URL around character `column`
@@ -1306,7 +1313,7 @@ impl Workspace {
         self.navigating = false;
     }
 
-    /// A path Cmd-clicked in a terminal. A folder of the task opens in the
+    /// A path Cmd-clicked in a terminal or clicked in rendered Markdown. A folder of the task opens in the
     /// files panel, one outside it in the file browser (Explorer or Finder); a file Den can't show (a PDF)
     /// in its app; any other file in a tab, at its line.
     fn open_terminal_path(
