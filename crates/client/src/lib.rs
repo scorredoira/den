@@ -232,7 +232,9 @@ fn fingerprint(path: &Path) -> Result<String> {
 }
 
 /// Deletes the copies of other builds, but not one another instance of the
-/// app is making: a recent `.part` (an old one was left by one that died).
+/// app is making: a recent `.part` (an old one was left by one that died);
+/// nor one a process started from it still holds (on macOS, it would lose
+/// the permissions of the copy's app: `hold_copy` in the agent).
 fn remove_other_copies(dir: &Path, copy: &Path) -> Result<()> {
     for entry in std::fs::read_dir(dir)?.flatten() {
         let copying = entry.file_name().to_string_lossy().ends_with(PARTIAL)
@@ -240,9 +242,22 @@ fn remove_other_copies(dir: &Path, copy: &Path) -> Result<()> {
                 .metadata()
                 .and_then(|metadata| metadata.modified())
                 .is_ok_and(|modified| modified.elapsed().unwrap_or_default() < Duration::from_secs(600));
-        if !copy.starts_with(entry.path()) && !copying {
-            remove_entry(&entry.path());
+        if copy.starts_with(entry.path()) || copying {
+            continue;
         }
+        // An app's copy is held by its executable, named as this one's.
+        let executable = match copy.file_name() {
+            Some(name) if entry.path().is_dir() => entry.path().join("Contents/MacOS").join(name),
+            _ => entry.path(),
+        };
+        // Locked while it's deleted: no process starts holding it meanwhile.
+        let lock = std::fs::File::open(&executable).ok();
+        if let Some(file) = &lock
+            && file.try_lock().is_err()
+        {
+            continue;
+        }
+        remove_entry(&entry.path());
     }
     Ok(())
 }
@@ -1051,6 +1066,34 @@ mod tests {
         remove_other_copies(&agents, &copy).unwrap();
         assert!(copy.exists(), "the copy in use stays");
         assert!(!old.exists(), "the older build's is deleted");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A copy a process started from it still holds (`hold_copy` in the
+    /// agent) stays: on macOS the process would lose its app's permissions.
+    #[test]
+    fn a_held_copy_stays() {
+        let dir = std::env::temp_dir().join(format!("den-held-copy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let agents = dir.join("agents");
+        let held = agents.join("den-agent-x-held.app");
+        let unheld = agents.join("den-agent-x-unheld.app");
+        for app in [&held, &unheld] {
+            std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
+            std::fs::write(app.join("Contents/MacOS/den-agent"), "an older build's").unwrap();
+        }
+        let current = agents.join("den-agent-x-current.app/Contents/MacOS/den-agent");
+        std::fs::create_dir_all(current.parent().unwrap()).unwrap();
+        std::fs::write(&current, "this build's").unwrap();
+        let holder = std::fs::File::open(held.join("Contents/MacOS/den-agent")).unwrap();
+        holder.lock_shared().unwrap();
+        remove_other_copies(&agents, &current).unwrap();
+        assert!(held.exists(), "the held copy stays");
+        assert!(!unheld.exists(), "the one nobody holds is deleted");
+        drop(holder);
+        remove_other_copies(&agents, &current).unwrap();
+        assert!(!held.exists(), "once let go, it's deleted");
+        assert!(current.exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

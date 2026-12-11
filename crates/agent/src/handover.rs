@@ -29,6 +29,8 @@ struct Header {
     next_term: TermId,
     terms: usize,
     ide: Option<Ide>,
+    #[serde(default)]
+    copy: Option<RawFd>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -60,6 +62,8 @@ pub struct Handover {
     pub next_term: TermId,
     pub terms: Vec<Term>,
     pub ide: Option<Ide>,
+    /// The copy of the agent the daemon holds (`launchd::daemon_copy_fd`).
+    pub copy: Option<RawFd>,
 }
 
 /// Runs `exe` in this process with `handover`; returns only if it couldn't,
@@ -137,6 +141,7 @@ impl Handover {
             .map(|term| term.fd)
             .chain([self.listener])
             .chain(self.ide.as_ref().map(|ide| ide.fd))
+            .chain(self.copy)
             .collect()
     }
 }
@@ -159,7 +164,7 @@ fn write(handover: &Handover) -> Result<PathBuf> {
     let _ = std::fs::remove_file(&path);
     let file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path)?;
     let mut out = std::io::BufWriter::new(file);
-    let header = Header { listener: handover.listener, next_term: handover.next_term, terms: handover.terms.len(), ide: handover.ide.clone() };
+    let header = Header { listener: handover.listener, next_term: handover.next_term, terms: handover.terms.len(), ide: handover.ide.clone(), copy: handover.copy };
     proto::write_frame(&mut out, &header)?;
     for term in &handover.terms {
         proto::write_frame(&mut out, term)?;
@@ -174,7 +179,7 @@ fn read(path: &Path) -> Result<Handover> {
     let terms = (0..header.terms)
         .map(|_| proto::read_frame(&mut file)?.context("cut short"))
         .collect::<Result<_>>()?;
-    Ok(Handover { listener: header.listener, next_term: header.next_term, terms, ide: header.ide })
+    Ok(Handover { listener: header.listener, next_term: header.next_term, terms, ide: header.ide, copy: header.copy })
 }
 
 /// This process's open descriptors past stdin, stdout and stderr.
@@ -216,7 +221,7 @@ mod tests {
         assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
         let [read, write] = fds;
         let ide = Ide { fd: write, token: String::new() };
-        let handover = Handover { listener: read, next_term: 1, terms: Vec::new(), ide: Some(ide) };
+        let handover = Handover { listener: read, next_term: 1, terms: Vec::new(), ide: Some(ide), copy: None };
         set_cloexec(read, false);
         set_cloexec(write, false);
         reclaim(&handover);

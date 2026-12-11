@@ -73,9 +73,12 @@ fn main() -> Result<()> {
 }
 
 fn daemon() -> Result<()> {
-    let handover = handover::take();
+    let mut handover = handover::take();
     #[cfg(target_os = "macos")]
     {
+        if let Some(fd) = handover.as_mut().and_then(|handover| handover.copy.take()) {
+            launchd::adopt_daemon_copy(fd);
+        }
         launchd::detach_from_launchd();
         launchd::enable_pty_isolation();
     }

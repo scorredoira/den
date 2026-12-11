@@ -61,7 +61,11 @@ pub(super) fn replace_agent(state: &State, exe: &Path) -> Result<Response> {
         })
         .collect();
     let ide = crate::ide::handover().map(|(fd, token)| crate::handover::Ide { fd, token });
-    let handover = Handover { listener: state.listener, next_term: state.next_term, terms, ide };
+    #[cfg(target_os = "macos")]
+    let copy = crate::launchd::daemon_copy_fd();
+    #[cfg(not(target_os = "macos"))]
+    let copy = None;
+    let handover = Handover { listener: state.listener, next_term: state.next_term, terms, ide, copy };
     eprintln!("replacing the agent with {}", exe.display());
     Err(crate::handover::replace(exe, &handover))
 }

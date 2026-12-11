@@ -36,6 +36,8 @@ const BUNDLE_ID: &str = "com.prisnap.den";
 /// harness binary cannot re-exec themselves with `pty-exec`.
 static ISOLATE_PTY: AtomicBool = AtomicBool::new(false);
 static SEQ: AtomicU64 = AtomicU64::new(0);
+/// The copy of the agent the daemon was started from, held while it runs.
+static DAEMON_COPY: std::sync::Mutex<Option<std::fs::File>> = std::sync::Mutex::new(None);
 
 pub fn enable_pty_isolation() {
     ISOLATE_PTY.store(true, Ordering::Relaxed);
@@ -63,7 +65,35 @@ pub fn detach_from_launchd() {
     if pid == 0 {
         unsafe { libc::setsid() };
         bootout_async(&label);
+        *DAEMON_COPY.lock().unwrap() = hold_copy();
     }
+}
+
+/// Holds the copy of the agent this process runs from for as long as it,
+/// and whatever it runs, lives. A process `launchd` starts has the
+/// permissions macOS gave that copy's app (the Downloads and Documents
+/// folders, say) only while the copy is still on disk: once it's deleted,
+/// opening them fails with "Operation not permitted". The app deletes the
+/// copies of older builds, except the ones held (`remove_other_copies` in
+/// the client).
+fn hold_copy() -> Option<std::fs::File> {
+    let file = std::fs::File::open(std::env::current_exe().ok()?).ok()?;
+    file.try_lock_shared().ok()?;
+    Some(file)
+}
+
+/// The descriptor of the copy the daemon holds, to hand over to the agent
+/// that replaces it: the process stays the one `launchd` started from it.
+pub fn daemon_copy_fd() -> Option<i32> {
+    use std::os::fd::AsRawFd as _;
+    DAEMON_COPY.lock().unwrap().as_ref().map(|file| file.as_raw_fd())
+}
+
+/// The copy the agent before held, handed over.
+pub fn adopt_daemon_copy(fd: i32) {
+    // SAFETY: the agent before left it open for this one, which takes it once.
+    let file = unsafe { std::fs::File::from_raw_fd(fd) };
+    *DAEMON_COPY.lock().unwrap() = Some(file);
 }
 
 fn bootout(label: &str) {
@@ -237,6 +267,19 @@ pub fn run_pty_exec(spec_path: &Path) -> Result<()> {
     // Report our PID before exec. Because `sock` has FD_CLOEXEC, a successful
     // exec closes it atomically (parent sees 4 bytes + EOF). If exec fails,
     // we write the error bytes after the PID so the parent gets the exact error.
+    // The terminal's programs keep it open: the copy stays as long as any of
+    // them runs.
+    if let Some(file) = hold_copy() {
+        use std::os::fd::IntoRawFd as _;
+        let fd = file.into_raw_fd();
+        unsafe {
+            let flags = libc::fcntl(fd, libc::F_GETFD);
+            if flags >= 0 {
+                libc::fcntl(fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC);
+            }
+        }
+    }
+
     sock.write_all(&std::process::id().to_le_bytes())?;
     sock.flush()?;
 
