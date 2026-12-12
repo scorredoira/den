@@ -312,13 +312,20 @@ pub fn task(args: &[String]) -> Result<()> {
     let client = Client::connect_local(&std::env::current_exe()?).context("could not talk to the agent")?;
     eprintln!("creating worktree {name}…");
     let response = smol::block_on(client.request(Request::TaskCreate {
-        repo: cwd,
+        repo: cwd.clone(),
         name: name.clone(),
         open: false,
     }))?;
     let Response::Task(task) = response else {
         bail!("unexpected response from the agent: {response:?}");
     };
+    // The app lists it as the user's, as one made from its New Worktree;
+    // with the app closed nothing lists it yet.
+    let _ = smol::block_on(client.request(Request::Command {
+        args: vec!["own".into(), task.path.to_string_lossy().into_owned()],
+        cwd: cwd.clone(),
+        term: own_term(),
+    }));
     if own_term().is_some()
         && let Err(err) = open_here(task.path.clone(), None)
     {

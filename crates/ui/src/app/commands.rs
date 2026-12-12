@@ -99,6 +99,15 @@ impl Den {
                 String::new()
             }),
             ["workspaces"] => Ok(self.workspace_list(cx)),
+            // `den worktree` made it: the user's, so Only My Worktrees lists it.
+            ["own", path] => {
+                let key = TaskKey { host: host.clone(), path: PathBuf::from(path) }.config();
+                if !Config::get(cx).own_worktrees.contains(&key) {
+                    Config::update(cx, |config| config.own_worktrees.push(key));
+                    cx.notify();
+                }
+                Ok(String::new())
+            }
             // `den add <path>`: the agent has it already. With the inactive
             // workspaces hidden, it's always shown: otherwise it wouldn't be
             // listed, as if it hadn't been added.

@@ -2171,6 +2171,11 @@ mod palette_tests {
         den.read_with(cx, |den, cx| assert_eq!(listed(den, cx), ["/den", "/den-hide", "/stride"].map(std::path::PathBuf::from)));
         cx.update(|_, cx| Config::update(cx, |config| config.only_own_worktrees = true));
         den.read_with(cx, |den, cx| assert_eq!(listed(den, cx), ["/den", "/stride"].map(std::path::PathBuf::from)));
+        // One `den worktree` made is the user's: listed.
+        let own = super::commands::Command { id: 0, args: vec!["own".into(), "/den-hide".into()], cwd: "/".into(), term: None, group: None };
+        cx.update(|window, cx| den.update(cx, |den, cx| den.command(super::LOCAL.into(), own, window, cx))).detach();
+        den.read_with(cx, |den, cx| assert_eq!(listed(den, cx), ["/den", "/den-hide", "/stride"].map(std::path::PathBuf::from)));
+        cx.update(|_, cx| Config::update(cx, |config| config.own_worktrees.clear()));
         cx.update(|_, cx| Config::update(cx, |config| config.only_own_worktrees = false));
         cx.update(|_, cx| den.update(cx, |den, cx| den.toggle_always_shown(&key("/den"), cx)));
         den.read_with(cx, |den, cx| assert_eq!(listed(den, cx), [std::path::PathBuf::from("/stride")]));
