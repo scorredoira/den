@@ -350,6 +350,18 @@ impl FileTree {
         }
     }
 
+    /// Something git ignores changed in `dirs`: those already read are read
+    /// again if ignored files show.
+    pub fn invalidate_ignored(&mut self, dirs: &HashSet<PathBuf>, cx: &mut Context<Self>) {
+        if !self.ignored {
+            return;
+        }
+        let dirs: Vec<PathBuf> = dirs.iter().filter(|dir| self.children.contains_key(*dir)).cloned().collect();
+        for dir in dirs {
+            self.load_dir(dir, cx);
+        }
+    }
+
     fn rebuild(&mut self, cx: &mut Context<Self>) {
         let mut rows = Vec::new();
         let root = self.root.clone();

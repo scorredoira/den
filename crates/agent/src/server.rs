@@ -565,14 +565,28 @@ fn handle(state: &Shared, conn: ConnId, request: Request) -> Result<Reply> {
                 .cloned()
                 .ok_or_else(|| anyhow::anyhow!("connection closed"))?;
             let root = path.clone();
-            let report = move |paths| {
-                let _ = sender.send(ServerMessage::Event(Event::FsChanged {
+            let report = {
+                let sender = sender.clone();
+                move |paths| {
+                    let _ = sender.send(ServerMessage::Event(Event::FsChanged {
+                        root: root.clone(),
+                        paths,
+                    }));
+                }
+            };
+            let root = path.clone();
+            let report_ignored = move |dirs| {
+                let _ = sender.send(ServerMessage::Event(Event::FsIgnoredChanged {
                     root: root.clone(),
-                    paths,
+                    dirs,
                 }));
             };
             // An open file: watched whatever git ignores, wherever it is.
-            let watcher = if path.is_file() { fs::watch_file(&path, report)? } else { fs::watch(&path, true, report)? };
+            let watcher = if path.is_file() {
+                fs::watch_file(&path, report)?
+            } else {
+                fs::watch_all(&path, true, report, report_ignored)?
+            };
             // The connection may have closed meanwhile.
             let mut state = state.locked();
             if state.clients.contains_key(&conn) {

@@ -266,6 +266,7 @@ pub type TermId = u64;
     RelayClosed { relay: u64 }
     Command { command: u64, args: Vec<String>, cwd: PathBuf, term: Option<TermId>, group: Option<String> }
     Agents { agents: Vec<AgentInfo> }
+    FsIgnoredChanged { root: PathBuf, dirs: Vec<PathBuf> }
 
 #[derive(Deserialize)] pub struct ClientEnvelope {
     id: Option<u64>

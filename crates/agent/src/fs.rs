@@ -276,7 +276,19 @@ pub fn untrash(item: &Path, to: &Path) -> Result<()> {
 /// reported as `root/.git`, also in a worktree, whose git folder is
 /// elsewhere.
 pub fn watch(root: &Path, git: bool, changed: impl Fn(Vec<PathBuf>) + Send + 'static) -> Result<notify::RecommendedWatcher> {
-    let (tx, rx) = mpsc::channel::<PathBuf>();
+    watch_all(root, git, changed, |_| {})
+}
+
+/// `watch`, also calling `ignored` with the folders where something git
+/// ignores changed (never inside `.git`), each once per batch.
+pub fn watch_all(
+    root: &Path,
+    git: bool,
+    changed: impl Fn(Vec<PathBuf>) + Send + 'static,
+    ignored_changed: impl Fn(Vec<PathBuf>) + Send + 'static,
+) -> Result<notify::RecommendedWatcher> {
+    // A changed path, or (`true`) a folder where something ignored changed.
+    let (tx, rx) = mpsc::channel::<(PathBuf, bool)>();
     let ignored = Ignored::new(root);
     let git_dir = git.then(|| git_dir(root)).flatten();
     let marker = root.join(".git");
@@ -292,10 +304,14 @@ pub fn watch(root: &Path, git: bool, changed: impl Fn(Vec<PathBuf>) + Send + 'st
                     && path.starts_with(git_dir)
                 {
                     if is_state(git_dir, &path) {
-                        let _ = tx.send(marker.clone());
+                        let _ = tx.send((marker.clone(), false));
                     }
                 } else if !ignored.matches(&path) {
-                    let _ = tx.send(path);
+                    let _ = tx.send((path, false));
+                } else if !ignored.in_git(&path)
+                    && let Some(dir) = path.parent()
+                {
+                    let _ = tx.send((dir.to_path_buf(), true));
                 }
             }
         }
@@ -316,7 +332,13 @@ pub fn watch(root: &Path, git: bool, changed: impl Fn(Vec<PathBuf>) + Send + 'st
             let mut batch = HashSet::from([first]);
             std::thread::sleep(DEBOUNCE);
             batch.extend(rx.try_iter());
-            changed(batch.into_iter().collect());
+            let (dirs, paths): (Vec<_>, Vec<_>) = batch.into_iter().partition(|(_, ignored)| *ignored);
+            if !paths.is_empty() {
+                changed(paths.into_iter().map(|(path, _)| path).collect());
+            }
+            if !dirs.is_empty() {
+                ignored_changed(dirs.into_iter().map(|(dir, _)| dir).collect());
+            }
         }
     });
     Ok(watcher)
@@ -388,11 +410,17 @@ impl Ignored {
         }
     }
 
+    /// Whether `path` is in the repo's `.git` folder.
+    fn in_git(&self, path: &Path) -> bool {
+        path.strip_prefix(&self.root)
+            .is_ok_and(|relative| relative.components().any(|part| part.as_os_str() == ".git"))
+    }
+
     fn matches(&self, path: &Path) -> bool {
-        let Ok(relative) = path.strip_prefix(&self.root) else {
+        if path.strip_prefix(&self.root).is_err() {
             return false;
-        };
-        if relative.components().any(|part| part.as_os_str() == ".git") {
+        }
+        if self.in_git(path) {
             return true;
         }
         let mut matchers = self.matchers.lock().unwrap();
@@ -587,6 +615,39 @@ mod tests {
         }
         assert!(!seen.lock().unwrap().iter().any(|path| path.starts_with(dir.join("logs"))));
         assert!(!seen.lock().unwrap().iter().any(|path| path.ends_with("noise.tmp")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reports_the_folders_of_ignored_changes() {
+        let dir = dir("watch-ignored");
+        std::fs::write(dir.join(".gitignore"), "/evidence/\n").unwrap();
+        std::fs::create_dir(dir.join("evidence")).unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let dirs = Arc::new(Mutex::new(Vec::new()));
+        let _watcher = watch_all(
+            &dir,
+            false,
+            {
+                let seen = seen.clone();
+                move |paths| seen.lock().unwrap().extend(paths)
+            },
+            {
+                let dirs = dirs.clone();
+                move |changed| dirs.lock().unwrap().extend(changed)
+            },
+        )
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        std::fs::write(dir.join("evidence/shot.png"), "x").unwrap();
+        // The watcher reports the real path: /var is /private/var on macOS.
+        let evidence = dir.join("evidence").canonicalize().unwrap();
+        let start = std::time::Instant::now();
+        while !dirs.lock().unwrap().iter().any(|changed| changed.canonicalize().ok().as_ref() == Some(&evidence)) {
+            assert!(start.elapsed() < Duration::from_secs(5), "the change never arrived");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!seen.lock().unwrap().iter().any(|path| path.ends_with("shot.png")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

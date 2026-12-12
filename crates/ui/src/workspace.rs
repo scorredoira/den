@@ -1038,22 +1038,30 @@ impl Workspace {
         cx: &mut Context<Self>,
         changed: fn(&mut Self, HashSet<PathBuf>, &mut Window, &mut Context<Self>),
     ) -> client::Watch {
-        let (tx, rx) = smol::channel::unbounded::<Vec<PathBuf>>();
+        // The paths that changed, or (`true`) the folders where something
+        // git ignores did, for the tree.
+        let (tx, rx) = smol::channel::unbounded::<(Vec<PathBuf>, bool)>();
         let watched = root.to_path_buf();
-        let watch = client.watch_fs(root, move |event| {
-            if let proto::Event::FsChanged { root, paths } = event
-                && *root == watched
-            {
-                let _ = tx.try_send(paths.clone());
+        let watch = client.watch_fs(root, move |event| match event {
+            proto::Event::FsChanged { root, paths } if *root == watched => {
+                let _ = tx.try_send((paths.clone(), false));
             }
+            proto::Event::FsIgnoredChanged { root, dirs } if *root == watched => {
+                let _ = tx.try_send((dirs.clone(), true));
+            }
+            _ => {}
         });
         cx.spawn_in(window, async move |this, cx| {
-            while let Ok(paths) = rx.recv().await {
+            while let Ok((paths, ignored)) = rx.recv().await {
                 let paths: HashSet<PathBuf> = paths.into_iter().collect();
-                if this
-                    .update_in(cx, |this, window, cx| changed(this, paths, window, cx))
-                    .is_err()
-                {
+                let updated = this.update_in(cx, |this, window, cx| {
+                    if ignored {
+                        this.file_tree.update(cx, |tree, cx| tree.invalidate_ignored(&paths, cx));
+                    } else {
+                        changed(this, paths, window, cx);
+                    }
+                });
+                if updated.is_err() {
                     break;
                 }
             }

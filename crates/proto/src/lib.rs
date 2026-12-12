@@ -638,6 +638,10 @@ pub enum Event {
     /// The terminals running an agent, again whenever one starts, stops,
     /// changes state or title. Sent to every connection.
     Agents { agents: Vec<AgentInfo> },
+    /// The folders inside watched `root` (see `Request::Watch`) where
+    /// something git ignores changed, which `FsChanged` leaves out: for a
+    /// file tree that shows ignored files to read them again.
+    FsIgnoredChanged { root: PathBuf, dirs: Vec<PathBuf> },
 }
 
 /// Fingerprint of a binary (64-bit FNV-1a): tells agent versions apart.
