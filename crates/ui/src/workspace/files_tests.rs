@@ -388,7 +388,9 @@ fn a_path_clicked_in_the_editor_opens(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn markdown_links_open_absolute_paths_parents_and_folders(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
-    let root = normalize(&dir.path().canonicalize().unwrap());
+    // Not canonicalized: on Windows that's `\\?\C:\…`, whose `?` a link
+    // cuts at, as a URL's query.
+    let root = dir.path().to_path_buf();
     std::fs::create_dir_all(root.join("docs")).unwrap();
     std::fs::create_dir_all(root.join("evidence")).unwrap();
     std::fs::write(root.join("evidence/a.txt"), "a").unwrap();
