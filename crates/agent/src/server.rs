@@ -207,6 +207,12 @@ pub fn run(listener: Listener, mut handover: Option<Handover>) -> Result<()> {
                 if let Some(entry) = state.terms.get(&term) {
                     let mut entry = entry.locked();
                     entry.agent = agent.as_ref().and_then(|(_, args)| agent_name(args));
+                    let pid = agent.as_ref().map(|(pid, _)| *pid);
+                    // What an agent said is its own, not the next one's.
+                    // One just found said it already: it reports on starting.
+                    if entry.agent_pid.is_some() && pid != entry.agent_pid {
+                        entry.state.reported = None;
+                    }
                     (entry.agent_pid, entry.agent_args) = agent.unzip();
                 }
             }

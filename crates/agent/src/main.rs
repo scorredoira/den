@@ -9,6 +9,7 @@
 //! - `den debug join …` (crate `join`) and `den chrome …` (crate `chrome`):
 //!   programs of their own, run in a terminal.
 
+mod agent_state;
 mod blocked;
 mod cli;
 mod format;
@@ -20,6 +21,7 @@ mod handover;
 mod launchd;
 mod lsp;
 mod platform;
+mod osc;
 mod ports;
 mod pty;
 mod relay;

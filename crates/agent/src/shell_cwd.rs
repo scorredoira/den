@@ -3,40 +3,35 @@
 
 use std::path::PathBuf;
 
+use crate::osc::OscScan;
+
 pub struct ShellCwd {
     pub path: PathBuf,
-    state: u8,
-    osc: Vec<u8>,
+    scan: OscScan,
 }
 
 impl ShellCwd {
-    pub fn new(path: PathBuf) -> Self { Self { path, state: 0, osc: Vec::new() } }
+    pub fn new(path: PathBuf) -> Self { Self { path, scan: OscScan::new() } }
 
     pub fn advance(&mut self, bytes: &[u8]) {
-        for &byte in bytes {
-            match (self.state, byte) {
-                (0, 0x1b) => self.state = 1,
-                (1, b']') => { self.osc.clear(); self.state = 2; }
-                (1, _) => self.state = 0,
-                (2, 7) | (3, b'\\') => { self.finish(); self.state = 0; }
-                (2, 0x1b) => self.state = 3,
-                (2, _) if self.osc.len() < 8192 => self.osc.push(byte),
-                (2 | 3, _) => { self.osc.clear(); self.state = 0; }
-                _ => {}
+        let path = &mut self.path;
+        self.scan.advance(bytes, |osc| {
+            if let Some(reported) = reported_path(osc) {
+                *path = reported;
             }
-        }
+        });
     }
+}
 
-    fn finish(&mut self) {
-        let Some(uri) = self.osc.strip_prefix(b"7;").and_then(|s| std::str::from_utf8(s).ok()) else { return };
-        let Ok(mut url) = url::Url::parse(uri) else { return };
-        if url.scheme() != "file" { return }
-        // OSC 7 includes the local hostname; it is not a UNC network share.
-        let _ = url.set_host(None);
-        if let Ok(path) = url.to_file_path() {
-            self.path = path.canonicalize().unwrap_or(path);
-        }
-    }
+/// The directory an OSC 7 reports.
+fn reported_path(osc: &[u8]) -> Option<PathBuf> {
+    let uri = osc.strip_prefix(b"7;").and_then(|s| std::str::from_utf8(s).ok())?;
+    let mut url = url::Url::parse(uri).ok()?;
+    if url.scheme() != "file" { return None }
+    // OSC 7 includes the local hostname; it is not a UNC network share.
+    let _ = url.set_host(None);
+    let path = url.to_file_path().ok()?;
+    Some(path.canonicalize().unwrap_or(path))
 }
 
 #[cfg(test)]

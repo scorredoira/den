@@ -2,7 +2,7 @@
 //! run a coding agent: from their output, their screens and their
 //! foreground processes.
 
-use crate::blocked;
+use crate::{agent_state::Reported, blocked};
 use super::*;
 use super::{claude::{agy_subagents, claude_title, claude_working}, terminals::bottom_lines};
 
@@ -28,9 +28,14 @@ impl AgentTerm {
     /// coming, with no pause of `QUIET`, for `WORK_BURST`, past what it
     /// printed on starting up. The Antigravity CLI (`agy`) also works while
     /// its screen shows subagents running, which update it only now and then.
+    /// An agent that says what it's doing (Codex) is taken at its word: it
+    /// redraws all the time, working or not.
     pub(super) fn working(&self) -> bool {
         if let Some(working) = self.claude_title().and_then(claude_working) {
             return working;
+        }
+        if let Some(reported) = self.reported() {
+            return reported == Reported::Working;
         }
         if self.subagents && self.agent.as_deref() == Some("agy") {
             return true;
@@ -50,6 +55,12 @@ impl AgentTerm {
             .filter(|_| cfg!(windows) || self.agent.as_deref() == Some("claude"))
     }
 
+    /// What its agent says it's doing, while that agent runs. Where the
+    /// foreground process can't be read (Windows), whatever runs says it.
+    fn reported(&self) -> Option<Reported> {
+        self.state.reported.filter(|_| cfg!(windows) || self.agent.is_some())
+    }
+
     /// Notes output, and whether that makes it work.
     pub(super) fn note_output(&mut self) -> bool {
         let now = Instant::now();
@@ -57,7 +68,7 @@ impl AgentTerm {
             self.burst_start = now;
         }
         self.last_output = now;
-        self.blocked = false;
+        self.blocked = self.reported() == Some(Reported::Blocked);
         self.working()
     }
 }
@@ -103,7 +114,9 @@ impl State {
         let mut now = HashSet::new();
         for entry in self.terms.values() {
             let mut entry = entry.locked();
-            if entry.checked != entry.last_output && entry.last_output.elapsed() >= QUIET {
+            if let Some(reported) = entry.reported() {
+                entry.blocked = reported == Reported::Blocked;
+            } else if entry.checked != entry.last_output && entry.last_output.elapsed() >= QUIET {
                 entry.checked = entry.last_output;
                 let lines = bottom_lines(&entry.emulator);
                 entry.blocked = blocked::is_blocked(&lines);

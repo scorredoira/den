@@ -31,6 +31,8 @@ pub(super) struct AgentTerm {
     pub(super) group: String,
     pub(super) pty: Pty,
     pub(super) cwd: crate::shell_cwd::ShellCwd,
+    /// What its agent says it's doing, if it says (see `AgentTerm::reported`).
+    pub(super) state: crate::agent_state::AgentState,
     pub(super) emulator: Term<Listener_>,
     pub(super) parser: Processor,
     events: Listener_,
@@ -220,6 +222,7 @@ pub(super) fn start(state: &Shared, term: TermId, group: String, cwd: PathBuf, (
         group,
         pty,
         cwd: crate::shell_cwd::ShellCwd::new(cwd),
+        state: crate::agent_state::AgentState::new(),
         emulator,
         parser,
         events,
@@ -270,6 +273,7 @@ pub(super) fn start(state: &Shared, term: TermId, group: String, cwd: PathBuf, (
                     let mut entry = entry.locked();
                     let entry = &mut *entry;
                     entry.cwd.advance(&buf[..n]);
+                    entry.state.advance(&buf[..n]);
                     entry.parser.advance(&mut entry.emulator, &buf[..n]);
                     let events = std::mem::take(&mut *entry.events.0.locked());
                     let mut title_changed = false;
@@ -466,6 +470,39 @@ mod lock_tests {
             std::thread::sleep(Duration::from_millis(50));
         };
         assert_eq!(screen, "^[]11;rgb:1212/3434/5656^G^[[1;1R^[[4;408;640t");
+        state.locked().terms.clear();
+    }
+
+    #[test]
+    fn an_agent_that_says_what_it_does_is_believed() {
+        let state: Shared = Arc::default();
+        // As Codex: redraws all the time, and says when it works, waits or not.
+        let script = r"say() { printf '\033]7501;state=%s\007' $1; }; redraw() { i=0; while [ $i -lt 15 ]; do printf .; sleep 0.05; i=$((i+1)); done; }; \
+            redraw; say working:app=codex; redraw; say blocked:app=codex:kind=permission:id=x; redraw; say idle:app=codex; redraw; sleep 5";
+        let command = Some(vec!["/bin/sh".to_string(), "-c".to_string(), script.to_string()]);
+        let Ok(Response::TermCreated { term }) = create(&state, None, "a".into(), std::env::temp_dir(), command, 80, 24) else {
+            panic!("no terminal");
+        };
+        let entry = state.locked().term(term).unwrap();
+        entry.locked().agent = Some("codex".into());
+        let mut seen = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            let now = {
+                let entry = entry.locked();
+                (entry.working(), entry.blocked)
+            };
+            if seen.last() != Some(&now) {
+                seen.push(now);
+            }
+            if seen.len() == 4 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // Not working while it starts up, though it never stops printing.
+        assert_eq!(seen, [(false, false), (true, false), (false, true), (false, false)]);
+        drop(entry);
         state.locked().terms.clear();
     }
 
