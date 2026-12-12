@@ -139,6 +139,7 @@ struct Edge {
     to: usize,
     label: Vec<String>,
     dashed: bool,
+    start_arrow: bool,
     arrow: bool,
 }
 
@@ -184,7 +185,7 @@ fn parse(source: &str) -> Result<Diagram, String> {
         edge.label = wrap(&edge.label);
         // Arrows between the same two boxes are drawn as one, their labels
         // stacked with a rule between them.
-        match edges.iter_mut().find(|e| (e.from, e.to, e.dashed, e.arrow) == (edge.from, edge.to, edge.dashed, edge.arrow)) {
+        match edges.iter_mut().find(|e| (e.from, e.to, e.dashed, e.start_arrow, e.arrow) == (edge.from, edge.to, edge.dashed, edge.start_arrow, edge.arrow)) {
             Some(same) if !edge.label.is_empty() => {
                 if !same.label.is_empty() {
                     same.label.push(String::new());
@@ -287,7 +288,7 @@ fn parse_states<'a>(lines: impl Iterator<Item = &'a str>) -> Result<Diagram, Str
                     "[*]" => b.node("[*] end", Shape::End),
                     id => b.node(state_id(id, line)?, Shape::Round),
                 };
-                b.edges.push(Edge { from, to, label, dashed: false, arrow: true });
+                b.edges.push(Edge { from, to, label, dashed: false, start_arrow: false, arrow: true });
             }
             None if !label.is_empty() => {
                 let ix = b.node(state_id(body, line)?, Shape::Round);
@@ -345,12 +346,12 @@ fn parse_flowchart<'a>(lines: impl Iterator<Item = &'a str>, mut direction: Dire
                     if p.done() || p.rest().starts_with(';') {
                         break;
                     }
-                    let (dashed, arrow, label) = flow_link(&mut p, line)?;
+                    let (dashed, start_arrow, arrow, label) = flow_link(&mut p, line)?;
                     p.skip_spaces();
                     let to = flow_nodes(&mut p, &mut b, line)?;
                     for &f in &from {
                         for &t in &to {
-                            b.edges.push(Edge { from: f, to: t, label: label.clone(), dashed, arrow });
+                            b.edges.push(Edge { from: f, to: t, label: label.clone(), dashed, start_arrow, arrow });
                         }
                     }
                     from = to;
@@ -472,9 +473,14 @@ fn flow_node(p: &mut Cursor, b: &mut Builder, line: &str) -> Result<usize, Strin
     Ok(ix)
 }
 
-/// `-->`, `---`, `-.->`, `==>` and the like, with `|text|` after it or the
-/// text inside (`-- text -->`): dashed, arrow, label.
-fn flow_link(p: &mut Cursor, line: &str) -> Result<(bool, bool, Vec<String>), String> {
+/// `-->`, `<-->`, `---`, `-.->`, `<-.->`, `==>`, `<==>` and the like, with
+/// `|text|` after it or the text inside (`-- text -->`): dashed, start arrow,
+/// end arrow, label.
+fn flow_link(p: &mut Cursor, line: &str) -> Result<(bool, bool, bool, Vec<String>), String> {
+    let start_arrow = p.rest().starts_with('<');
+    if start_arrow {
+        p.at += 1;
+    }
     let run = p.rest().find(|c| !matches!(c, '-' | '.' | '=')).unwrap_or(p.rest().len());
     let mut token = p.rest()[..run].to_string();
     p.at += run;
@@ -493,7 +499,7 @@ fn flow_link(p: &mut Cursor, line: &str) -> Result<(bool, bool, Vec<String>), St
         p.at += run;
     }
     if token.len() < 2 {
-        return Err(format!("`{line}`: expected a link at `{}{}`", token, p.rest()));
+        return Err(format!("`{line}`: expected a link at `{}{}{}`", if start_arrow { "<" } else { "" }, token, p.rest()));
     }
     let arrow = p.rest().starts_with('>');
     if arrow {
@@ -506,7 +512,7 @@ fn flow_link(p: &mut Cursor, line: &str) -> Result<(bool, bool, Vec<String>), St
         label = lines_of(&p.rest()[1..1 + end]);
         p.at += end + 2;
     }
-    Ok((token.contains('.'), arrow, label))
+    Ok((token.contains('.'), start_arrow, arrow, label))
 }
 
 // Sizes: text measured by an average width per kind of letter, in the
@@ -624,7 +630,7 @@ const COLUMN: f32 = 760.0;
 /// what is not; under its title.
 const CLUSTER_PAD: f32 = 14.0;
 const CLUSTER_GAP: f32 = 12.0;
-const TITLE_GAP: f32 = 4.0;
+const TITLE_GAP: f32 = 16.0;
 
 /// A box of the layered graph: a node, or a point an edge goes through.
 struct Item {
@@ -944,7 +950,52 @@ fn arrange(d: &Diagram, drop: &[usize]) -> Layout {
             fewest = score;
         }
     }
-    let layers = best;
+    let mut layers = best;
+
+    // Clusters whose rank spans overlap cannot swap sides between ranks: give
+    // all clusters one consistent left-to-right order (by their mean place
+    // across the ranks they appear in) and put each rank's cluster blocks in
+    // that order.
+    let mut cluster_order = vec![0usize; d.clusters.len()];
+    if d.clusters.len() > 1 {
+        let mut stats = vec![(0.0f32, 0usize); d.clusters.len()];
+        for layer in &layers {
+            let len = layer.len().max(1) as f32;
+            for (i, &v) in layer.iter().enumerate() {
+                if let Some(c) = items[v].cluster {
+                    stats[c].0 += (i as f32 + 0.5) / len;
+                    stats[c].1 += 1;
+                }
+            }
+        }
+        let mut ranked: Vec<usize> = (0..d.clusters.len()).collect();
+        ranked.sort_by(|&a, &b| {
+            let ma = if stats[a].1 > 0 { stats[a].0 / stats[a].1 as f32 } else { 0.0 };
+            let mb = if stats[b].1 > 0 { stats[b].0 / stats[b].1 as f32 } else { 0.0 };
+            ma.total_cmp(&mb).then(a.cmp(&b))
+        });
+        for (ord, c) in ranked.into_iter().enumerate() {
+            cluster_order[c] = ord;
+        }
+        for layer in &mut layers {
+            let mut blocks: Vec<(Option<usize>, Vec<usize>)> = Vec::new();
+            for &v in layer.iter() {
+                match (blocks.last_mut(), items[v].cluster) {
+                    (Some((Some(prev), members)), Some(c)) if *prev == c => members.push(v),
+                    (_, c) => blocks.push((c, vec![v])),
+                }
+            }
+            let slots: Vec<usize> = blocks.iter().enumerate().filter_map(|(i, (c, _))| c.map(|_| i)).collect();
+            if slots.len() > 1 {
+                let mut clustered: Vec<(Option<usize>, Vec<usize>)> = slots.iter().map(|&i| std::mem::take(&mut blocks[i])).collect();
+                clustered.sort_by_key(|(c, _)| cluster_order[c.unwrap()]);
+                for (slot, block) in slots.into_iter().zip(clustered) {
+                    blocks[slot] = block;
+                }
+                *layer = blocks.into_iter().flat_map(|(_, members)| members).collect();
+            }
+        }
+    }
 
     // Positions along the layer: each item toward the mean of its
     // neighbors, kept in order and apart.
@@ -1025,9 +1076,9 @@ fn arrange(d: &Diagram, drop: &[usize]) -> Layout {
         }
     }
 
-    // A subgraph's box keeps out what is not in it: in each rank it spans,
-    // what is on either side of its items moves out past its box, until
-    // no box takes in another's items.
+    // Separate clusters whose rank spans overlap in one monotone pass in
+    // `cluster_order`, shifting each cluster's items together so no box is
+    // sheared across ranks or pushed back and forth.
     let title = |c: usize| text_size(&d.clusters[c]);
     let spans: Vec<Option<(usize, usize)>> = (0..d.clusters.len())
         .map(|c| {
@@ -1035,42 +1086,116 @@ fn arrange(d: &Diagram, drop: &[usize]) -> Layout {
             Some((ranks.clone().min()?, ranks.max()?))
         })
         .collect();
-    for _ in 0..20 {
-        let mut moved = false;
-        for (c, span) in spans.iter().enumerate() {
-            let Some((low, high)) = *span else { continue };
-            let inside = items.iter().filter(|i| i.cluster == Some(c));
-            let mut lo = inside.clone().map(|i| i.pos - i.breadth / 2.0).fold(f32::MAX, f32::min) - CLUSTER_PAD;
-            let mut hi = inside.map(|i| i.pos + i.breadth / 2.0).fold(f32::MIN, f32::max) + CLUSTER_PAD;
-            let (tw, th) = title(c);
-            if horizontal {
-                lo -= th + TITLE_GAP;
-            } else if hi - lo < tw + 2.0 * CLUSTER_PAD {
-                let more = (tw + 2.0 * CLUSTER_PAD - (hi - lo)) / 2.0;
-                (lo, hi) = (lo - more, hi + more);
+    let cluster_bounds = |items: &[Item], c: usize| -> (f32, f32) {
+        let inside = items.iter().filter(|i| i.cluster == Some(c));
+        let mut lo = inside.clone().map(|i| i.pos - i.breadth / 2.0).fold(f32::MAX, f32::min) - CLUSTER_PAD;
+        let mut hi = inside.map(|i| i.pos + i.breadth / 2.0).fold(f32::MIN, f32::max) + CLUSTER_PAD;
+        let (tw, th) = title(c);
+        if horizontal {
+            lo -= th + TITLE_GAP;
+        } else if hi - lo < tw + 2.0 * CLUSTER_PAD {
+            let more = (tw + 2.0 * CLUSTER_PAD - (hi - lo)) / 2.0;
+            (lo, hi) = (lo - more, hi + more);
+        }
+        (lo, hi)
+    };
+    let mut by_order: Vec<usize> = (0..d.clusters.len()).filter(|&c| spans[c].is_some()).collect();
+    by_order.sort_by_key(|&c| cluster_order[c]);
+    for (idx, &b) in by_order.iter().enumerate() {
+        let (low_b, high_b) = spans[b].unwrap();
+        let (lo_b, _) = cluster_bounds(&items, b);
+        let mut floor = f32::NEG_INFINITY;
+        for &a in &by_order[..idx] {
+            let (low_a, high_a) = spans[a].unwrap();
+            if high_a < low_b || high_b < low_a {
+                continue;
             }
-            for layer in &layers[low..=high] {
-                let mine: Vec<usize> = (0..layer.len()).filter(|&i| items[layer[i]].cluster == Some(c)).collect();
-                let (first, last) = match (mine.first(), mine.last()) {
-                    (Some(&first), Some(&last)) => (first, last + 1),
-                    _ => {
-                        let split = layer.iter().position(|&v| items[v].pos > (lo + hi) / 2.0).unwrap_or(layer.len());
-                        (split, split)
+            let (_, hi_a) = cluster_bounds(&items, a);
+            let mut need = CLUSTER_GAP;
+            for layer in &layers[low_a.max(low_b)..=high_a.min(high_b)] {
+                let left_end = layer.iter().rposition(|&v| items[v].cluster.is_some_and(|k| cluster_order[k] <= cluster_order[a]));
+                let right_start = layer.iter().position(|&v| items[v].cluster.is_some_and(|k| cluster_order[k] >= cluster_order[b]));
+                if let (Some(l), Some(r)) = (left_end, right_start)
+                    && l + 1 < r
+                {
+                    let mid = &layer[l + 1..r];
+                    let mut span_w = CLUSTER_GAP + items[mid[0]].breadth / 2.0;
+                    for w in mid.windows(2) {
+                        span_w += gap(&items[w[0]], &items[w[1]]);
                     }
-                };
-                // Another subgraph's items keep its box apart too.
-                let gap = |v: usize| CLUSTER_GAP + if items[v].cluster.is_some() { CLUSTER_PAD } else { 0.0 };
-                let over = layer[..first].iter().map(|&v| items[v].pos + items[v].breadth / 2.0 + gap(v) - lo).fold(0.0, f32::max);
-                let under = layer[last..].iter().map(|&v| hi + gap(v) - items[v].pos + items[v].breadth / 2.0).fold(0.0, f32::max);
-                if over > 0.01 || under > 0.01 {
-                    layer[..first].iter().for_each(|&v| items[v].pos -= over);
-                    layer[last..].iter().for_each(|&v| items[v].pos += under);
-                    moved = true;
+                    span_w += items[*mid.last().unwrap()].breadth / 2.0 + CLUSTER_GAP;
+                    need = need.max(span_w);
+                }
+            }
+            floor = floor.max(hi_a + need);
+        }
+        if lo_b < floor {
+            let shift = floor - lo_b;
+            for item in &mut items {
+                if item.cluster == Some(b) {
+                    item.pos += shift;
                 }
             }
         }
-        if !moved {
-            break;
+    }
+    let bounds: Vec<Option<(f32, f32)>> = (0..d.clusters.len()).map(|c| spans[c].map(|_| cluster_bounds(&items, c))).collect();
+    // Move non-clustered items out of any cluster box that spans their rank,
+    // without disturbing the separated cluster boxes.
+    for (r, layer) in layers.iter().enumerate() {
+        let mut min_pos = vec![f32::NEG_INFINITY; layer.len()];
+        let mut max_pos = vec![f32::INFINITY; layer.len()];
+        for &c in &by_order {
+            let (low, high) = spans[c].unwrap();
+            if r < low || r > high {
+                continue;
+            }
+            let (lo, hi) = bounds[c].unwrap();
+            let mine: Vec<usize> = (0..layer.len()).filter(|&i| items[layer[i]].cluster == Some(c)).collect();
+            let (first, last) = match (mine.first(), mine.last()) {
+                (Some(&first), Some(&last)) => (first, last + 1),
+                _ => {
+                    let min_split = layer
+                        .iter()
+                        .rposition(|&v| items[v].cluster.is_some_and(|other| cluster_order[other] < cluster_order[c]))
+                        .map_or(0, |i| i + 1);
+                    let max_split = layer
+                        .iter()
+                        .position(|&v| items[v].cluster.is_some_and(|other| cluster_order[other] > cluster_order[c]))
+                        .unwrap_or(layer.len());
+                    let split = (min_split..max_split).find(|&i| items[layer[i]].pos > (lo + hi) / 2.0).unwrap_or(max_split);
+                    (split, split)
+                }
+            };
+            for i in 0..first {
+                let v = layer[i];
+                if items[v].cluster.is_none() {
+                    max_pos[i] = max_pos[i].min(lo - CLUSTER_GAP - items[v].breadth / 2.0);
+                }
+            }
+            for i in last..layer.len() {
+                let v = layer[i];
+                if items[v].cluster.is_none() {
+                    min_pos[i] = min_pos[i].max(hi + CLUSTER_GAP + items[v].breadth / 2.0);
+                }
+            }
+        }
+        for i in 0..layer.len() {
+            let v = layer[i];
+            if items[v].cluster.is_none() {
+                let low = if i > 0 { min_pos[i].max(items[layer[i - 1]].pos + gap(&items[layer[i - 1]], &items[v])) } else { min_pos[i] };
+                if items[v].pos < low {
+                    items[v].pos = low;
+                }
+            }
+        }
+        for i in (0..layer.len()).rev() {
+            let v = layer[i];
+            if items[v].cluster.is_none() {
+                let high = if i + 1 < layer.len() { max_pos[i].min(items[layer[i + 1]].pos - gap(&items[v], &items[layer[i + 1]])) } else { max_pos[i] };
+                if items[v].pos > high {
+                    items[v].pos = high;
+                }
+            }
         }
     }
     // Across, room for the box between its first rank and the one before,
@@ -1580,25 +1705,25 @@ fn render(source: &str) -> Result<Svg, String> {
     let _ = write!(
         s,
         "<defs><marker id=\"a\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto\">\
-         <path d=\"M0,0 L10,5 L0,10 z\" fill=\"{STROKE}\"/></marker></defs>",
+         <path d=\"M0,0 L10,5 L0,10 z\" fill=\"{STROKE}\"/></marker>\
+         <marker id=\"b\" viewBox=\"0 0 10 10\" refX=\"1\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto\">\
+         <path d=\"M10,0 L0,5 L10,10 z\" fill=\"{STROKE}\"/></marker></defs>",
     );
     let size_of = |v: usize| l.boxes[v];
     let horizontal = matches!(d.direction, Direction::Right | Direction::Left);
-    for (c, rect) in l.clusters.iter().enumerate() {
-        let Some([x0, y0, x1, y1]) = *rect else { continue };
+    for rect in l.clusters.iter().flatten() {
+        let [x0, y0, x1, y1] = *rect;
         let _ = write!(
             s,
             "<rect x=\"{x0:.1}\" y=\"{y0:.1}\" width=\"{:.1}\" height=\"{:.1}\" rx=\"6\" fill=\"{CLUSTER_FILL}\" stroke=\"{CLUSTER_STROKE}\" stroke-width=\"1.2\"/>",
             x1 - x0,
             y1 - y0,
         );
-        let title = &d.clusters[c];
-        text(&mut s, ((x0 + x1) / 2.0, y0 + CLUSTER_PAD + text_size(title).1 / 2.0), title);
     }
     for route in &l.routes {
         let edge = &d.edges[route.edge];
         for (i, piece) in route.pieces.iter().enumerate() {
-            path(&mut s, piece, horizontal, edge, edge.arrow && i + 1 == route.pieces.len());
+            path(&mut s, piece, horizontal, edge, edge.start_arrow && i == 0, edge.arrow && i + 1 == route.pieces.len());
         }
     }
     for (e, edge) in d.edges.iter().enumerate().filter(|(_, e)| e.from == e.to) {
@@ -1616,12 +1741,31 @@ fn render(source: &str) -> Result<Svg, String> {
             [(x, cy - h / 4.0), (x + out, cy - h / 4.0), (x + out, cy + h / 4.0), (x, cy + h / 4.0)]
         };
         let _ = write!(s, "<path d=\"M{:.1},{:.1} C{:.1},{:.1} {:.1},{:.1} {:.1},{:.1}", a.0, a.1, b.0, b.1, c.0, c.1, e.0, e.1);
-        stroke(&mut s, edge, edge.arrow);
+        stroke(&mut s, edge, edge.start_arrow, edge.arrow);
         if !edge.label.is_empty() {
             let (tw, th) = text_size(&edge.label);
             let at = if horizontal { (cx, cy + h / 2.0 + reach + th / 2.0 + 4.0) } else { (cx + w / 2.0 + reach + tw / 2.0 + 8.0, cy) };
             label(&mut s, at, &edge.label);
         }
+    }
+    for (c, rect) in l.clusters.iter().enumerate() {
+        let Some([x0, y0, x1, _]) = *rect else { continue };
+        let title = &d.clusters[c];
+        if title.is_empty() {
+            continue;
+        }
+        let (tw, th) = text_size(title);
+        let cx = (x0 + x1) / 2.0;
+        let cy = y0 + CLUSTER_PAD + th / 2.0;
+        let _ = write!(
+            s,
+            "<rect x=\"{:.1}\" y=\"{:.1}\" width=\"{:.1}\" height=\"{:.1}\" rx=\"3\" fill=\"{CLUSTER_FILL}\"/>",
+            cx - tw / 2.0 - 5.0,
+            cy - th / 2.0 - 2.0,
+            tw + 10.0,
+            th + 4.0,
+        );
+        text(&mut s, (cx, cy), title);
     }
     for route in &l.routes {
         if let Some(item) = route.label {
@@ -1680,12 +1824,12 @@ fn render(source: &str) -> Result<Svg, String> {
 /// ranks it only moves on, and along them it never swings past the points
 /// on either side (a monotone cubic, Fritsch-Carlson). It keeps the room left
 /// beside each box, and makes no waves.
-fn path(s: &mut String, points: &[(f32, f32)], horizontal: bool, edge: &Edge, arrow: bool) {
+fn path(s: &mut String, points: &[(f32, f32)], horizontal: bool, edge: &Edge, start_arrow: bool, arrow: bool) {
     // (along, across) and back.
     let flip = |(x, y): (f32, f32)| if horizontal { (y, x) } else { (x, y) };
     let p: Vec<(f32, f32)> = points.iter().map(|&q| flip(q)).collect();
     if p.windows(2).any(|w| (w[1].1 - w[0].1).abs() < 0.01) {
-        return square(s, points, edge, arrow);
+        return square(s, points, edge, start_arrow, arrow);
     }
     let steps: Vec<f32> = p.windows(2).map(|w| w[1].1 - w[0].1).collect();
     let slopes: Vec<f32> = p.windows(2).zip(&steps).map(|(w, &h)| if h == 0.0 { 0.0 } else { (w[1].0 - w[0].0) / h }).collect();
@@ -1710,12 +1854,12 @@ fn path(s: &mut String, points: &[(f32, f32)], horizontal: bool, edge: &Edge, ar
         let c2 = flip((p[k + 1].0 - tangent(k + 1) * h, p[k + 1].1 - h));
         let _ = write!(s, " C{:.1},{:.1} {:.1},{:.1} {:.1},{:.1}", c1.0, c1.1, c2.0, c2.1, points[k + 1].0, points[k + 1].1);
     }
-    stroke(s, edge, arrow);
+    stroke(s, edge, start_arrow, arrow);
 }
 
 /// Straight from point to point, the corners rounded: an edge that goes
 /// across on a track.
-fn square(s: &mut String, points: &[(f32, f32)], edge: &Edge, arrow: bool) {
+fn square(s: &mut String, points: &[(f32, f32)], edge: &Edge, start_arrow: bool, arrow: bool) {
     let mut p = points.to_vec();
     p.dedup_by(|a, b| (a.0 - b.0).hypot(a.1 - b.1) < 0.01);
     let toward = |from: (f32, f32), to: (f32, f32), by: f32| {
@@ -1731,15 +1875,16 @@ fn square(s: &mut String, points: &[(f32, f32)], edge: &Edge, arrow: bool) {
     }
     let last = p[p.len() - 1];
     let _ = write!(s, " L{:.1},{:.1}", last.0, last.1);
-    stroke(s, edge, arrow);
+    stroke(s, edge, start_arrow, arrow);
 }
 
 /// The end of an edge's `<path`, after its points.
-fn stroke(s: &mut String, edge: &Edge, arrow: bool) {
+fn stroke(s: &mut String, edge: &Edge, start_arrow: bool, arrow: bool) {
     let _ = write!(
         s,
-        "\" fill=\"none\" stroke=\"{STROKE}\" stroke-width=\"1.5\"{}{}/>",
+        "\" fill=\"none\" stroke=\"{STROKE}\" stroke-width=\"1.5\"{}{}{}/>",
         if edge.dashed { " stroke-dasharray=\"5 4\"" } else { "" },
+        if start_arrow { " marker-start=\"url(#b)\"" } else { "" },
         if arrow { " marker-end=\"url(#a)\"" } else { "" },
     );
 }
@@ -1851,6 +1996,99 @@ mod tests {
         assert_eq!(d.direction, Direction::Right);
         assert_eq!(d.edges.len(), 2);
         assert!(d.edges[0].arrow && !d.edges[1].arrow);
+    }
+
+    #[test]
+    fn bidirectional_links_parse_and_draw_both_arrowheads() {
+        let source = "flowchart LR
+            A <-->|\"sync\"| B
+            B <-.-> C
+            C <==> D
+            D <-- both --> E
+        ";
+        let d = parse(source).unwrap();
+        assert_eq!(d.edges.len(), 4);
+        assert!(d.edges.iter().all(|e| e.start_arrow && e.arrow));
+        assert_eq!(d.edges[0].label, ["sync"]);
+        assert!(d.edges[1].dashed);
+        assert_eq!(d.edges[3].label, ["both"]);
+
+        let svg = render(source).unwrap();
+        assert!(svg.body.contains("marker-start=\"url(#b)\""));
+        assert!(svg.body.contains("marker-end=\"url(#a)\""));
+    }
+
+    #[test]
+    fn subgraph_title_draws_over_edges_with_room_for_arrowheads() {
+        let source = "flowchart TD
+            A[Caller] -->|\"solo lectura\"| Repo
+            subgraph Code[\"Checkout limpio\"]
+                Repo[\"golfmanager_v3 release\"]
+            end
+        ";
+        let d = parse(source).unwrap();
+        let l = layout(&d);
+        let rect = l.clusters[0].unwrap();
+        let repo = d.nodes.iter().position(|n| n.label[0].starts_with("golfmanager_v3")).unwrap();
+        let title_bottom = rect[1] + CLUSTER_PAD + text_size(&d.clusters[0]).1;
+        let repo_top = l.centers[repo].1 - l.boxes[repo].1 / 2.0;
+        assert!(repo_top - title_bottom >= 14.0, "gap too small for arrowhead: {}", repo_top - title_bottom);
+
+        let svg = render(source).unwrap();
+        let path_at = svg.body.rfind("marker-end=\"url(#a)\"").unwrap();
+        let title_at = svg.body.find(">Checkout limpio</text>").unwrap();
+        assert!(title_at > path_at, "subgraph title should be drawn after edges");
+    }
+
+    #[test]
+    fn overlapping_subgraphs_do_not_explode_layout() {
+        let source = r#"flowchart LR
+    subgraph Browser["Navegador (Partners / GM Admin)"]
+        Host["App Host (sesion real)"]
+        Widget["Widget Chat embebible"]
+        Host <-->|"1. Token read-only + 2. Confirmar write"| Widget
+    end
+    subgraph External["Clientes BYO externos"]
+        BYO["Claude / ChatGPT / Codex / Cursor"]
+    end
+    subgraph Origin["Servidor Club / Partners (com / app / local)"]
+        Proxy["Proxy Chat SSE + Rehidratacion PII"]
+        MCP["Capa MCP (permisos reales + flag anonymize)"]
+        API["Endpoints reales y BD"]
+        MCP <--> API
+        Proxy <-->|"rehidratacion solo sesion"| MCP
+    end
+    subgraph Engine["Motor Chat en ci (o in-process en local)"]
+        Orchestrator["Orquestador + Historial"]
+        Router["Router Providers (CLI / API / OpenRouter / BYO Key)"]
+        Subagent["Subagente ask_codebase (read-only)"]
+        Inbox["Bandeja Soporte + Morris"]
+        Orchestrator <--> Router
+        Router -->|"pregunta tecnica sin PII"| Subagent
+        Orchestrator <--> Inbox
+    end
+    subgraph Code["Checkout aislado"]
+        Repo["golfmanager_v3 release (read-only)"]
+    end
+    Widget <-->|"SSE streaming"| Proxy
+    Proxy <-->|"proxy autenticado"| Orchestrator
+    Orchestrator -->|"GET via MCP (token read-only, anonymize=on)"| MCP
+    Host -->|"POST / DELETE tras click Confirmar"| API
+    BYO <-->|"MCP directo (anonymize opcional)"| MCP
+    Subagent -->|"solo lectura"| Repo
+"#;
+        let d = parse(source).unwrap();
+        let l = layout(&d);
+        assert!(l.height < 1200.0, "LR exploded: {}x{}", l.width, l.height);
+        for (i, a) in l.clusters.iter().enumerate() {
+            let Some([ax0, ay0, ax1, ay1]) = *a else { continue };
+            for b in l.clusters[i + 1..].iter().flatten() {
+                let [bx0, by0, bx1, by1] = *b;
+                assert!(ax1 <= bx0 || bx1 <= ax0 || ay1 <= by0 || by1 <= ay0, "clusters overlap: {a:?} vs {b:?}");
+            }
+        }
+        let svg = render(source).unwrap();
+        assert!(svg.width < 2000.0 && svg.height < 2000.0, "exploded: {}x{}", svg.width, svg.height);
     }
 
     #[test]
