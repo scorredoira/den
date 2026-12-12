@@ -413,6 +413,12 @@ fn handle(state: &Shared, conn: ConnId, request: Request) -> Result<Reply> {
             entry.pty.resize(cols, rows);
             now(Response::Ok)
         }
+        Request::TermLook { term, colors, cell_width, cell_height } => {
+            let entry = state.locked().term(term)?;
+            let colors = colors.into_iter().map(|(r, g, b)| alacritty_terminal::vte::ansi::Rgb { r, g, b }).collect();
+            entry.locked().look = Some(terminals::Look { colors, cell_width, cell_height });
+            now(Response::Ok)
+        }
         Request::TermClear { term } => {
             // Under its lock, as the pty's output: it lands between two
             // chunks of it, the same in every emulator.

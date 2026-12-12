@@ -13,6 +13,9 @@ pub enum PtyEvent {
 pub trait TerminalBackend: 'static {
     fn write(&self, bytes: Vec<u8>);
     fn resize(&self, cols: u16, rows: u16);
+    /// What the terminal is drawn with, for the other end to answer the
+    /// process's questions about it (see `Palette::rgb_table`).
+    fn look(&self, _colors: Vec<(u8, u8, u8)>, _cell_width: u16, _cell_height: u16) {}
     /// Kills the process.
     fn kill(&self);
     /// Current directory of the foreground process, if already known. It may

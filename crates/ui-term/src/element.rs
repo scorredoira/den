@@ -167,14 +167,10 @@ impl Element for TerminalElement {
             origin: bounds.origin,
             size: grid,
         }));
-        // Made again only when the theme changes.
         let palette = self.terminal.update(cx, |terminal, _| {
             terminal.resize(grid);
             let (dark, foreground, background, selection) = colors;
-            match &terminal.palette {
-                Some(palette) if palette.is(dark, foreground, background, selection) => palette.clone(),
-                _ => terminal.palette.insert(Rc::new(Palette::new(dark, foreground, background, selection))).clone(),
-            }
+            terminal.palette(dark, foreground, background, selection)
         });
 
         let terminal = self.terminal.read(cx);

@@ -101,20 +101,18 @@ impl Palette {
         }
     }
 
-    /// The RGB value of an indexed color, to answer OSC 4/10/11.
-    pub fn rgb_at(&self, ix: usize, overrides: &Colors) -> Rgb {
-        let hsla = match ix {
-            0..=255 => self.indexed(ix, overrides),
-            ix if ix == NamedColor::Foreground as usize => self.foreground,
-            ix if ix == NamedColor::Background as usize => self.background,
-            _ => self.cursor,
-        };
-        let rgba = Rgba::from(hsla);
-        Rgb {
-            r: (rgba.r * 255.) as u8,
-            g: (rgba.g * 255.) as u8,
-            b: (rgba.b * 255.) as u8,
-        }
+    /// The 256 indexed colors, then text, background and cursor, as RGB:
+    /// what the agent answers OSC 4/10/11/12 with.
+    pub fn rgb_table(&self) -> Vec<(u8, u8, u8)> {
+        let none = Colors::default();
+        let indexed = (0..256).map(|ix| self.indexed(ix, &none));
+        indexed
+            .chain([self.foreground, self.background, self.cursor])
+            .map(|hsla| {
+                let rgba = Rgba::from(hsla);
+                ((rgba.r * 255.) as u8, (rgba.g * 255.) as u8, (rgba.b * 255.) as u8)
+            })
+            .collect()
     }
 }
 

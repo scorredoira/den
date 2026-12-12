@@ -2,7 +2,7 @@ use std::{cell::RefCell, path::PathBuf, rc::Rc};
 
 use alacritty_terminal::{
     Term,
-    event::{Event as AlacEvent, EventListener, WindowSize},
+    event::{Event as AlacEvent, EventListener},
     grid::{Dimensions as _, Scroll},
     index::{Column, Line, Point as AlacPoint, Side},
     selection::{Selection, SelectionType},
@@ -56,7 +56,7 @@ pub struct Terminal {
     title: Option<String>,
     exited: bool,
     disconnected: bool,
-    /// Colors used for the last paint, to answer OSC 4/10/11.
+    /// Colors used for the last paint.
     pub(crate) palette: Option<Rc<Palette>>,
     _reader: Task<()>,
 }
@@ -125,6 +125,8 @@ impl Terminal {
         self.disconnected = false;
         self._reader = Self::read(output, cx);
         self.process(snapshot, cx);
+        // The agent may be a new one, which doesn't know it.
+        self.send_look();
     }
 
     /// Processes the process's output as it arrives.
@@ -194,9 +196,10 @@ impl Terminal {
 
     fn handle_event(&mut self, event: AlacEvent, cx: &mut Context<Self>) {
         match event {
-            // Query replies come from the agent's emulator; if this one replied
-            // too, the application would receive them twice.
-            AlacEvent::PtyWrite(_) => {}
+            // Query replies come from the agent's emulator, colors and size
+            // included (`send_look`): if this one replied too, the process
+            // would receive them twice, and out of order.
+            AlacEvent::PtyWrite(_) | AlacEvent::ColorRequest(..) | AlacEvent::TextAreaSizeRequest(_) => {}
             AlacEvent::Title(title) => {
                 self.title = Some(title);
                 cx.emit(TerminalEvent::TitleChanged);
@@ -210,28 +213,31 @@ impl Terminal {
                 let text = cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default();
                 self.backend.write(format(&text).into_bytes());
             }
-            AlacEvent::ColorRequest(ix, format) => {
-                if let Some(palette) = &self.palette {
-                    let rgb = palette.rgb_at(ix, self.term.colors());
-                    self.backend.write(format(rgb).into_bytes());
-                }
-            }
-            AlacEvent::TextAreaSizeRequest(format) => {
-                let size = self.window_size();
-                self.backend.write(format(size).into_bytes());
-            }
             AlacEvent::Bell => cx.emit(TerminalEvent::Bell),
             _ => {}
         }
     }
 
-    fn window_size(&self) -> WindowSize {
-        WindowSize {
-            num_lines: self.size.rows,
-            num_cols: self.size.cols,
-            cell_width: f32::from(self.size.cell_width) as u16,
-            cell_height: f32::from(self.size.line_height) as u16,
+    /// The colors it's drawn with, made again only when the theme changes.
+    pub(crate) fn palette(&mut self, dark: bool, foreground: Hsla, background: Hsla, selection: Hsla) -> Rc<Palette> {
+        if let Some(palette) = &self.palette
+            && palette.is(dark, foreground, background, selection)
+        {
+            return palette.clone();
         }
+        let palette = Rc::new(Palette::new(dark, foreground, background, selection));
+        self.palette = Some(palette.clone());
+        self.send_look();
+        palette
+    }
+
+    /// Tells the other end the colors and cell size it's drawn with, so it
+    /// answers the process's questions about them.
+    fn send_look(&self) {
+        let Some(palette) = &self.palette else { return };
+        let cell_width = f32::from(self.size.cell_width) as u16;
+        let cell_height = f32::from(self.size.line_height) as u16;
+        self.backend.look(palette.rgb_table(), cell_width, cell_height);
     }
 
     pub(crate) fn term(&self) -> &Term<Listener> {
@@ -360,11 +366,15 @@ impl Terminal {
             return;
         }
         let grid_changed = size.cols != self.size.cols || size.rows != self.size.rows;
+        let cell_changed = size.cell_width != self.size.cell_width || size.line_height != self.size.line_height;
         self.size = size;
         if grid_changed {
             self.term
                 .resize(TermSize::new(size.cols as usize, size.rows as usize));
             self.backend.resize(size.cols, size.rows);
+        }
+        if cell_changed {
+            self.send_look();
         }
     }
 

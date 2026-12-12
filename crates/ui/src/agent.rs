@@ -98,6 +98,15 @@ impl TerminalBackend for AgentBackend {
         self.client.notify(Request::TermKill { term: self.term });
     }
 
+    fn look(&self, colors: Vec<(u8, u8, u8)>, cell_width: u16, cell_height: u16) {
+        self.client.notify(Request::TermLook {
+            term: self.term,
+            colors,
+            cell_width,
+            cell_height,
+        });
+    }
+
     fn save_image(
         &self,
         extension: &str,

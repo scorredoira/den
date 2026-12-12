@@ -5,10 +5,10 @@ use std::io::Read as _;
 
 use alacritty_terminal::{
     Term,
-    event::{Event as AlacEvent, EventListener},
+    event::{Event as AlacEvent, EventListener, WindowSize},
     index::{Column, Line},
     term::Config,
-    vte::ansi::Processor,
+    vte::ansi::{Processor, Rgb},
 };
 
 use crate::pty::Pty;
@@ -62,6 +62,36 @@ pub(super) struct AgentTerm {
     pub(super) agent: Option<String>,
     pub(super) agent_pid: Option<u32>,
     pub(super) agent_args: Option<String>,
+    /// What the UI draws it with (`Request::TermLook`), to answer the
+    /// questions about colors and cell size; until then they go unanswered.
+    pub(super) look: Option<Look>,
+}
+
+/// The colors and cell size a UI draws a terminal with.
+pub(super) struct Look {
+    /// The 256 indexed colors, then text, background and cursor: the
+    /// indexes the emulator asks with.
+    pub(super) colors: Vec<Rgb>,
+    pub(super) cell_width: u16,
+    pub(super) cell_height: u16,
+}
+
+impl AgentTerm {
+    /// The reply to a question about a color: the one the process set, or
+    /// the UI's.
+    fn color(&self, ix: usize) -> Option<Rgb> {
+        self.emulator.colors()[ix].or_else(|| self.look.as_ref()?.colors.get(ix).copied())
+    }
+
+    fn window_size(&self) -> Option<WindowSize> {
+        let look = self.look.as_ref()?;
+        Some(WindowSize {
+            num_lines: self.emulator.screen_lines() as u16,
+            num_cols: self.emulator.columns() as u16,
+            cell_width: look.cell_width,
+            cell_height: look.cell_height,
+        })
+    }
 }
 
 impl AgentTerm {
@@ -206,6 +236,7 @@ pub(super) fn start(state: &Shared, term: TermId, group: String, cwd: PathBuf, (
         agent: None,
         agent_pid: None,
         agent_args: None,
+        look: None,
     }));
     // The reader doesn't keep it: closing it drops it, which kills its process.
     let weak = Arc::downgrade(&entry);
@@ -247,6 +278,16 @@ pub(super) fn start(state: &Shared, term: TermId, group: String, cwd: PathBuf, (
                             // Replies to queries (cursor position, attributes…)
                             // come from the agent, which is always present.
                             AlacEvent::PtyWrite(text) => entry.pty.write(text.into_bytes()),
+                            AlacEvent::ColorRequest(ix, format) => {
+                                if let Some(rgb) = entry.color(ix) {
+                                    entry.pty.write(format(rgb).into_bytes());
+                                }
+                            }
+                            AlacEvent::TextAreaSizeRequest(format) => {
+                                if let Some(size) = entry.window_size() {
+                                    entry.pty.write(format(size).into_bytes());
+                                }
+                            }
                             AlacEvent::Title(title) => {
                                 entry.title = Some(title);
                                 title_changed = true;
@@ -400,6 +441,31 @@ mod lock_tests {
         assert_eq!(size(), (1000, 1000));
         handle(&state, 0, Request::TermResize { term, cols: 0, rows: u16::MAX }).unwrap();
         assert_eq!(size(), (2, 1000));
+        state.locked().terms.clear();
+    }
+
+    #[test]
+    fn replies_to_questions_come_in_order() {
+        let state: Shared = Arc::default();
+        // As termenv asks (gh): the background color, then the cursor, which
+        // tells the color isn't supported if it comes first. And the size.
+        let script = r"stty raw -echo min 0 time 10; sleep 0.5; printf '\033]11;?\007\033[6n\033[14t'; cat -v";
+        let command = Some(vec!["/bin/sh".to_string(), "-c".to_string(), script.to_string()]);
+        let Ok(Response::TermCreated { term }) = create(&state, None, "a".into(), std::env::temp_dir(), command, 80, 24) else {
+            panic!("no terminal");
+        };
+        let mut colors = vec![(0, 0, 0); 259];
+        colors[alacritty_terminal::vte::ansi::NamedColor::Background as usize] = (0x12, 0x34, 0x56);
+        handle(&state, 0, Request::TermLook { term, colors, cell_width: 8, cell_height: 17 }).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let screen = loop {
+            let screen = last_lines(&state.locked().term(term).unwrap().locked().emulator, 5).join("");
+            if screen.ends_with('t') || Instant::now() > deadline {
+                break screen;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        assert_eq!(screen, "^[]11;rgb:1212/3434/5656^G^[[1;1R^[[4;408;640t");
         state.locked().terms.clear();
     }
 

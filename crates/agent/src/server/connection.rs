@@ -270,6 +270,7 @@ pub(super) fn own_separators(request: &mut Request) {
         | Request::TermResize { .. }
         | Request::TermKill { .. }
         | Request::TermClear { .. }
+        | Request::TermLook { .. }
         | Request::TermCwd { .. }
         | Request::SavePastedImage { .. }
         | Request::RepoList

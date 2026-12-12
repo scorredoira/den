@@ -237,6 +237,13 @@ pub enum Request {
         name: String,
         unsaved: Vec<PathBuf>,
     },
+    /// What the UI draws terminal `term` with, for the agent to answer the
+    /// process's questions about it (OSC 4/10/11/12, CSI 14t): only it
+    /// answers, so the replies come in the order they were asked. `colors`
+    /// are the 256 indexed ones, then text, background and cursor, as RGB;
+    /// `cell_width` and `cell_height` in pixels. Sent as a notification
+    /// whenever they change.
+    TermLook { term: TermId, colors: Vec<(u8, u8, u8)>, cell_width: u16, cell_height: u16 },
 }
 
 /// The file in front in an editor, and what's selected in it (the cursor
