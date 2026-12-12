@@ -443,7 +443,7 @@ impl Client {
                             callback(result.map_err(|err| anyhow!(err)));
                         }
                     }
-                    ServerMessage::Event(event @ (Event::Activity { .. } | Event::Blocked { .. } | Event::OpenTask { .. } | Event::FsChanged { .. } | Event::Open { .. } | Event::Command { .. } | Event::Agents { .. })) => {
+                    ServerMessage::Event(event @ (Event::Activity { .. } | Event::Blocked { .. } | Event::OpenTask { .. } | Event::FsChanged { .. } | Event::FsIgnoredChanged { .. } | Event::Open { .. } | Event::Command { .. } | Event::Agents { .. })) => {
                         let watchers: Vec<_> = watchers.lock().unwrap().iter().map(|(_, watcher)| watcher.clone()).collect();
                         for watcher in watchers {
                             (*watcher.lock().unwrap())(&event);
@@ -485,6 +485,7 @@ impl Client {
                             | Event::Blocked { .. }
                             | Event::OpenTask { .. }
                             | Event::FsChanged { .. }
+                            | Event::FsIgnoredChanged { .. }
                             | Event::Open { .. }
                             | Event::Command { .. }
                             | Event::Agents { .. }
@@ -1091,8 +1092,17 @@ mod tests {
         assert!(held.exists(), "the held copy stays");
         assert!(!unheld.exists(), "the one nobody holds is deleted");
         drop(holder);
-        remove_other_copies(&agents, &current).unwrap();
-        assert!(!held.exists(), "once let go, it's deleted");
+        // A process another test starts meanwhile shares the open file, and
+        // its lock, until it runs its program: let go only once it has.
+        let start = std::time::Instant::now();
+        loop {
+            remove_other_copies(&agents, &current).unwrap();
+            if !held.exists() {
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(5), "once let go, it's deleted");
+            std::thread::sleep(Duration::from_millis(20));
+        }
         assert!(current.exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
