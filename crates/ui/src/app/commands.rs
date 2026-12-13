@@ -46,16 +46,35 @@ impl Den {
         .detach();
     }
 
+    /// With Agents Switch Workspace off, a command from a terminal of an
+    /// open workspace not in front runs there without bringing it to the
+    /// front (`behind`), and the keyboard stays where it was.
     pub(super) fn command(&mut self, host: SharedString, command: Command, window: &mut Window, cx: &mut Context<Self>) -> Task<Answer> {
+        let key = self.command_key(host.clone(), command.group.as_deref(), &command.cwd);
+        let behind = Config::get(cx).agents_stay_behind
+            && command.term.is_some()
+            && self.active.as_ref().is_some_and(|active| *active != key)
+            && self.workspaces.contains_key(&key);
+        let focused = behind.then(|| window.focused(cx)).flatten();
+        let answer = self.command_in(host, command, behind, window, cx);
+        if let Some(focused) = focused
+            && window.focused(cx).as_ref() != Some(&focused)
+        {
+            focused.focus(window, cx);
+        }
+        answer
+    }
+
+    fn command_in(&mut self, host: SharedString, command: Command, behind: bool, window: &mut Window, cx: &mut Context<Self>) -> Task<Answer> {
         let Command { args, cwd, term, group, .. } = command;
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         // Only these are den's: any other belongs to the command's arguments
         // (`den term new claude --resume`).
         let (flags, args): (Vec<&str>, Vec<&str>) =
             args.into_iter().partition(|arg| matches!(*arg, "--focus" | "--right" | "--down"));
-        let focus = flags.contains(&"--focus");
+        let focus = flags.contains(&"--focus") && !behind;
         let here = |this: &mut Self, activate: bool, window: &mut Window, cx: &mut Context<Self>| {
-            this.command_workspace(host.clone(), group.as_deref(), &cwd, activate, window, cx)
+            this.command_workspace(host.clone(), group.as_deref(), &cwd, activate && !behind, window, cx)
         };
         let answer = match args.as_slice() {
             ["show", target] => here(self, true, window, cx).and_then(|(_, workspace)| {

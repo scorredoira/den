@@ -444,7 +444,7 @@ impl Den {
     }
 
     fn render_workspaces(&self, matches: &dyn Fn(&str) -> bool, cx: &mut Context<Self>) -> (AnyElement, bool) {
-        let visible = [SECTIONS[2], "Only My Worktrees", "worktree", "agent"].iter().any(|text| matches(text));
+        let visible = [SECTIONS[2], "Only My Worktrees", "worktree", "agent", "Agents Switch Workspace", "switch"].iter().any(|text| matches(text));
         let only = Switch::new("only-own-worktrees")
             .accessibility_label("Only My Worktrees")
             .checked(Config::get(cx).only_own_worktrees)
@@ -452,11 +452,24 @@ impl Den {
                 Config::update(cx, |config| config.only_own_worktrees = *checked);
                 cx.notify();
             }));
+        let switch = Switch::new("agents-switch-workspace")
+            .accessibility_label("Agents Switch Workspace")
+            .checked(!Config::get(cx).agents_stay_behind)
+            .on_click(cx.listener(|_, checked: &bool, _, cx| {
+                Config::update(cx, |config| config.agents_stay_behind = !checked);
+                cx.notify();
+            }));
         let rows = vec![
             setting(
                 "Only My Worktrees",
                 "The workspaces column shows only the worktrees made with New Worktree, not those the agents make on their own. One in front, or with an agent running in it, always shows.",
                 only,
+                cx,
+            ),
+            setting(
+                "Agents Switch Workspace",
+                "An agent showing you something from its terminal (den show, den diff, den doc…) brings its workspace to the front. Off, it opens there and you stay where you are, until you go to it; its dot in the column says when the agent is done.",
+                switch,
                 cx,
             ),
         ];

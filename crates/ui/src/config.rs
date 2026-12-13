@@ -242,6 +242,11 @@ pub struct Config {
     /// A split terminal tab shows no title over each pane.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub hide_pane_titles: bool,
+    /// A `den` command from a terminal of a workspace not in front (`den
+    /// show`, `den diff`, `den doc`…) does its work there without bringing
+    /// it to the front, nor taking the keyboard.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub agents_stay_behind: bool,
     /// The Workspaces panel lists only the workspaces with a coding agent,
     /// and the one in front.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
