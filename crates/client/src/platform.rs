@@ -33,6 +33,38 @@ pub fn connect(socket: &Path) -> Result<Socket> {
     Ok((Box::new(stream.clone()), Box::new(stream), Box::new(move || closer.close())))
 }
 
+/// Raises the process's open file descriptor soft limit (`RLIMIT_NOFILE`) so
+/// macOS `launchd`'s default of 256 doesn't cap the daemon, UI, or terminal
+/// shells. Never lowers an already higher limit.
+#[cfg(unix)]
+pub fn raise_nofile() {
+    // 65536 covers thousands of terminals and watchers; fall back to macOS's
+    // OPEN_MAX (10240) if a kernel configuration rejects higher soft limits.
+    const TARGETS: &[libc::rlim_t] = &[65_536, 10_240];
+
+    let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } != 0 {
+        return;
+    }
+    for &target in TARGETS {
+        let desired = if limit.rlim_max == libc::RLIM_INFINITY {
+            target
+        } else {
+            target.min(limit.rlim_max)
+        };
+        if limit.rlim_cur >= desired {
+            return;
+        }
+        let next = libc::rlimit { rlim_cur: desired, rlim_max: limit.rlim_max };
+        if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &next) } == 0 {
+            return;
+        }
+    }
+}
+
+#[cfg(not(unix))]
+pub fn raise_nofile() {}
+
 /// Starts the agent daemon. It detaches itself from the app's session, so it
 /// survives the app closing. On macOS, it starts through `launchd` so the
 /// daemon gets a coalition of its own and force-quitting the app doesn't kill
@@ -156,4 +188,27 @@ fn xml_escape(text: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::raise_nofile;
+
+    #[test]
+    fn raises_nofile_soft_limit_without_lowering() {
+        let mut before = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+        assert_eq!(unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut before) }, 0);
+
+        raise_nofile();
+
+        let mut after = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+        assert_eq!(unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut after) }, 0);
+        let floor = if after.rlim_max == libc::RLIM_INFINITY {
+            10_240
+        } else {
+            10_240.min(after.rlim_max)
+        };
+        assert!(after.rlim_cur >= before.rlim_cur, "must not lower soft limit: {} < {}", after.rlim_cur, before.rlim_cur);
+        assert!(after.rlim_cur >= floor, "soft limit {} stayed below {}", after.rlim_cur, floor);
+    }
 }

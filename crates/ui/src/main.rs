@@ -164,6 +164,7 @@ actions!(
 /// Opened from the Dock or the Finder with nothing to resume, there's no
 /// folder: the window shows the workspaces, to open one.
 fn main() {
+    client::raise_nofile();
     crash::install();
     let cwd = std::env::current_dir().expect("could not read the current folder");
     // Opened from the Dock or the Finder, the current folder is `/`; from the

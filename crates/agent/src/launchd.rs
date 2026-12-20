@@ -250,6 +250,8 @@ pub fn run_pty_exec(spec_path: &Path) -> Result<()> {
         unsafe { libc::_exit(0) };
     }
 
+    client::raise_nofile();
+
     let mut sock = UnixStream::connect(&spec.ready_sock)
         .with_context(|| format!("could not connect to {}", spec.ready_sock.display()))?;
     set_cloexec(sock.as_raw_fd());

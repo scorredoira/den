@@ -1121,6 +1121,7 @@ version = "2.30.86"
 dependencies = [
  "anyhow",
  "flate2",
+ "libc",
  "proto",
  "smol",
  "tokio",

@@ -75,6 +75,7 @@ fn main() -> Result<()> {
 }
 
 fn daemon() -> Result<()> {
+    client::raise_nofile();
     // Changed only on macOS, which takes the agent copy out of it.
     #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
     let mut handover = handover::take();
