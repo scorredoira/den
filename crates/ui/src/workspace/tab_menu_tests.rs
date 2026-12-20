@@ -88,3 +88,38 @@ fn closing_unsaved_tab_asks(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(names(&workspace, cx), ["a.rs"]);
 }
+
+/// Right-clicking an image tab offers Copy Image, which puts its bytes on the
+/// clipboard; a split view of the image keeps the source to copy too.
+#[gpui_kit::test]
+fn copy_image_from_image_context_menu(cx: &mut TestAppContext) {
+    let bytes = include_bytes!("testdata/one.jpg").to_vec();
+    let (workspace, cx) = workspace(cx, &["shot.jpg"], &[]);
+    let source = Arc::new(Image::from_bytes(ImageFormat::Jpeg, bytes));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.hide_panel(Panel::Terminals, cx);
+        let path = workspace.tabs[0].path.clone();
+        let rendered = source.to_image_data(cx.svg_renderer()).unwrap();
+        let generation = workspace.begin_read(&path);
+        workspace.loaded(&path, false, generation, Ok(Read::Image(rendered, source.clone())), window, cx);
+        workspace.split_editor(Axis::Row, window, cx);
+        assert_eq!(workspace.tabs[1].image_source.as_deref(), Some(&*source));
+        workspace.close(1, window, cx);
+    });
+    cx.run_until_parked();
+    let center = cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        window.viewport_size() / 2.
+    });
+    let at = point(center.width, center.height);
+    cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
+    cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::default());
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    // From the bottom: Reveal in Finder/Explorer, Reveal in File Tree,
+    // Copy Relative Path, Copy Path, Copy Image.
+    cx.simulate_keystrokes("up up up up up enter");
+    cx.run_until_parked();
+    let copied = cx.update(|_, cx| cx.read_from_clipboard()).expect("clipboard has the image");
+    assert_eq!(copied.entries, vec![ClipboardEntry::Image((*source).clone())]);
+}

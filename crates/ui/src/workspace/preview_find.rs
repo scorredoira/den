@@ -62,13 +62,13 @@ impl Workspace {
         self.find_in_preview(true, cx);
     }
 
-    /// Closes the find bar, its highlights with it; the focus goes back to the workspace.
+    /// Closes the find bar, its highlights with it; the focus goes back to the preview.
     pub(super) fn close_preview_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(find) = self.preview_find.take() else { return };
         let focused = find.input.read(cx).focus_handle(cx).contains_focused(window, cx);
         find.text.update(cx, |text, cx| text.clear_range_highlights(cx));
         if focused {
-            self.focus_handle.focus(window, cx);
+            self.focus_active(window, cx);
         }
         cx.notify();
     }

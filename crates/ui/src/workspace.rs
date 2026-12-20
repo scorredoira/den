@@ -88,6 +88,33 @@ use layout::Panels;
 pub(crate) use layout::{WorkspacesPanel, title as panel_title};
 pub(crate) use activity::{ACTIVITY_WIDTH, Badge, Item, OnActivity, TaskBadges, activity_bar};
 
+actions!(preview, [PageUp, PageDown]);
+
+/// Keys for a Markdown preview: they only apply while one has focus.
+pub fn preview_keymap() -> Vec<KeyBinding> {
+    let context = Some("TextView");
+    vec![
+        KeyBinding::new("pageup", PageUp, context),
+        KeyBinding::new("pagedown", PageDown, context),
+    ]
+}
+
+/// Scrolls a Markdown preview by `pages` of its height, up if negative.
+pub(crate) fn scroll_preview_page(view: &Entity<TextViewState>, pages: f32, cx: &mut App) {
+    view.update(cx, |text, cx| {
+        let list = text.list_state();
+        let height = list.viewport_bounds().size.height;
+        if height <= px(0.) {
+            return;
+        }
+        let current = -list.scroll_px_offset_for_scrollbar().y;
+        let max = list.max_offset_for_scrollbar().y;
+        let target = (current + height * 0.9 * pages).clamp(px(0.), max);
+        list.scroll_by(target - current);
+        cx.notify();
+    });
+}
+
 enum Content {
     Loading,
     Ready,
@@ -168,6 +195,8 @@ struct FileTab {
     path: PathBuf,
     /// An image is shown instead of the text.
     image: Option<Arc<RenderImage>>,
+    /// Its encoded bytes and format, kept to copy to the clipboard.
+    image_source: Option<Arc<Image>>,
     /// The images its Markdown's previews loaded, shared with its other
     /// views like `markdown`.
     previewed: Entity<markdown_images::PreviewImages>,
@@ -1333,6 +1362,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A terminal's cwd may still be loading on the first click.
+        let path = if path.is_relative() { self.root.join(path) } else { path };
         let path = normalize(&path);
         let is_dir = match self.local {
             true => path.is_dir(),
@@ -1341,7 +1372,7 @@ impl Workspace {
         if is_dir && path.starts_with(&self.root) {
             self.show_panel(Panel::Files, cx);
             self.file_tree.update(cx, |tree, cx| tree.reveal_folder(&path, cx));
-        } else if self.local && (is_dir || !shown_in_den(&path)) {
+        } else if self.local && (is_dir || (line.is_none() && ui_term::links::html_page(&path) && path.is_file()) || !shown_in_den(&path)) {
             crate::file_viewer::open(&path, cx);
         } else {
             let (from, to) = link_place(line, column, end);
@@ -1840,7 +1871,7 @@ fn shown_in_den(path: &Path) -> bool {
 /// What a file read: its text, or the image it is.
 enum Read {
     Text(String),
-    Image(Arc<RenderImage>),
+    Image(Arc<RenderImage>, Arc<Image>),
 }
 
 fn decode_text(bytes: Vec<u8>) -> Result<String, String> {

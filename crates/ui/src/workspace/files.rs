@@ -76,6 +76,7 @@ impl Workspace {
         FileTab {
             path,
             image: None,
+            image_source: None,
             previewed: cx.new(markdown_images::PreviewImages::new),
             editor,
             markdown,
@@ -150,9 +151,13 @@ impl Workspace {
                     // Decoded here and held by its tab, which frees it when
                     // it goes.
                     Ok(Response::Bytes(bytes)) if let Some(format) = image_format => cx
-                        .background_spawn(async move { Image::from_bytes(content_format(format, &bytes), bytes).to_image_data(renderer) })
+                        .background_spawn(async move {
+                            let source = Image::from_bytes(content_format(format, &bytes), bytes);
+                            let rendered = source.to_image_data(renderer)?;
+                            Ok::<_, ImageCacheError>((rendered, Arc::new(source)))
+                        })
                         .await
-                        .map(Read::Image)
+                        .map(|(rendered, source)| Read::Image(rendered, source))
                         .map_err(|err| format!("Couldn't open: {err:#}")),
                     Ok(Response::Bytes(bytes)) => decode_text(bytes).map(Read::Text),
                     Ok(other) => Err(format!("Unexpected response: {other:?}")),
@@ -191,8 +196,9 @@ impl Workspace {
         };
         let name = file_name(path);
         let result = match read {
-            Ok(Read::Image(image)) => {
+            Ok(Read::Image(image, source)) => {
                 let replaced = tab.image.replace(image);
+                tab.image_source = Some(source);
                 tab.content = Content::Ready;
                 tab.restored = false;
                 if let Some(replaced) = replaced {

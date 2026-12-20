@@ -178,6 +178,8 @@ impl Den {
             }
             None => {
                 let guide = cx.new(|cx| gpui_kit::component::text::TextViewState::markdown(&text, cx));
+                let focus = guide.read(cx).focus_handle().clone();
+                focus.focus(window, cx);
                 self.guide = Some(guide);
                 cx.notify();
             }
@@ -217,6 +219,18 @@ impl Den {
                 div()
                     .flex_1()
                     .min_h_0()
+                    .on_action({
+                        let guide = guide.clone();
+                        move |_: &crate::workspace::PageUp, _, cx| crate::workspace::scroll_preview_page(&guide, -1., cx)
+                    })
+                    .on_action({
+                        let guide = guide.clone();
+                        move |_: &crate::workspace::PageDown, _, cx| crate::workspace::scroll_preview_page(&guide, 1., cx)
+                    })
+                    .capture_any_mouse_down({
+                        let focus = guide.read(cx).focus_handle().clone();
+                        move |_, window, cx| focus.focus(window, cx)
+                    })
                     .text_size(px(Config::get(cx).font_size(crate::config::TextArea::Preview)))
                     .child(
                         gpui_kit::component::text::TextView::new(guide)

@@ -38,6 +38,7 @@ impl Workspace {
         view.fit = source.fit.clone();
         view.fitted = source.fitted.clone();
         view.image = source.image.clone();
+        view.image_source = source.image_source.clone();
         view.grab_focus = false;
         if matches!(source.content, Content::Ready) {
             view.content = Content::Ready;
@@ -91,7 +92,7 @@ impl Workspace {
     }
 
     /// Keys go to the source only if it's visible; with the rendered view they
-    /// go to the workspace, so hidden text isn't edited.
+    /// go to it, so hidden text isn't edited.
     pub(super) fn focus_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.active.map(|ix| &self.tabs[ix]) else {
             return;
@@ -99,8 +100,11 @@ impl Workspace {
         if let Some(page) = &tab.page {
             let focus = page.focus_handle(self, cx);
             focus.focus(window, cx);
-        } else if tab.rendered().is_some() || tab.image.is_some() || !matches!(tab.content, Content::Ready) {
+        } else if !matches!(tab.content, Content::Ready) || tab.image.is_some() {
             self.focus_handle.focus(window, cx);
+        } else if let Some(markdown) = tab.rendered() {
+            let focus = markdown.read(cx).focus_handle().clone();
+            focus.focus(window, cx);
         } else if let Some(old) = tab.old.as_ref().filter(|_| !Config::get(cx).diff_side_by_side()) {
             // A diff in one column shows neither side's editor.
             old.inline.update(cx, |state, cx| state.focus(window, cx));

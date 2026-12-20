@@ -1405,6 +1405,9 @@ impl Den {
     fn focus_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(workspace) = self.active_workspace() {
             workspace.update(cx, |workspace, cx| workspace.focus(window, cx));
+        } else if let Some(guide) = &self.guide {
+            let focus = guide.read(cx).focus_handle().clone();
+            focus.focus(window, cx);
         }
     }
 

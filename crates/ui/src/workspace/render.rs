@@ -168,6 +168,7 @@ impl Workspace {
     ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
         let path = tab.path.clone();
         let editor = tab.editor.clone();
+        let image = tab.image_source.clone();
         let diff = tab.diff.is_some();
         let markdown = tab.markdown.is_some() && tab.is_file();
         let in_preview = tab.preview;
@@ -278,6 +279,11 @@ impl Workspace {
                 }))
             })
             .separator()
+            .when_some(image.clone(), |menu, image| {
+                menu.item(menu::item("Copy Image", &workspace, move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_image(&image))
+                }))
+            })
             .item(menu::item("Copy Path", &workspace, {
                 let path = path.clone();
                 move |_, _, cx| {
@@ -374,6 +380,14 @@ impl Workspace {
                         .debug_selector(|| "markdown-preview-area".into())
                         .size_full()
                         .relative()
+                        .on_action({
+                            let markdown = markdown.clone();
+                            move |_: &PageUp, _, cx| scroll_preview_page(&markdown, -1., cx)
+                        })
+                        .on_action({
+                            let markdown = markdown.clone();
+                            move |_: &PageDown, _, cx| scroll_preview_page(&markdown, 1., cx)
+                        })
                         .on_pinch({
                             let editor = tab.editor.clone();
                             cx.listener(move |this, event: &PinchEvent, window, cx| {
@@ -429,24 +443,32 @@ impl Workspace {
                         })
                         .text_size(px(tab.preview_font_size(cx)))
                         .child(
-                            TextView::new(markdown)
-                                .resolve_image_source(markdown_images::resolver(
-                                    self.client.clone(), self.root.clone(), tab.path.clone(), tab.previewed.clone(),
-                                ))
-                                .on_link_click({
-                                    let workspace = cx.entity().downgrade();
-                                    let dir = tab.path.parent().map(Path::to_path_buf).unwrap_or_default();
-                                    move |url, _, window, cx| {
-                                        workspace
-                                            .update(cx, |this, cx| this.follow_link(url, &dir, window, cx))
-                                            .ok();
-                                    }
-                                })
-                                .selectable(true)
-                                .scrollable(true)
+                            div()
                                 .size_full()
-                                .px_8()
-                                .py_6(),
+                                .capture_any_mouse_down({
+                                    let focus = markdown.read(cx).focus_handle().clone();
+                                    move |_, window, cx| focus.focus(window, cx)
+                                })
+                                .child(
+                                    TextView::new(markdown)
+                                        .resolve_image_source(markdown_images::resolver(
+                                            self.client.clone(), self.root.clone(), tab.path.clone(), tab.previewed.clone(),
+                                        ))
+                                        .on_link_click({
+                                            let workspace = cx.entity().downgrade();
+                                            let dir = tab.path.parent().map(Path::to_path_buf).unwrap_or_default();
+                                            move |url, _, window, cx| {
+                                                workspace
+                                                    .update(cx, |this, cx| this.follow_link(url, &dir, window, cx))
+                                                    .ok();
+                                            }
+                                        })
+                                        .selectable(true)
+                                        .scrollable(true)
+                                        .size_full()
+                                        .px_8()
+                                        .py_6(),
+                                ),
                         )
                         .children(preview_find)
                         .into_any_element(),

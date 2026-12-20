@@ -1597,6 +1597,78 @@ fn the_preview_finds_its_text(cx: &mut TestAppContext) {
     assert!(workspace.read_with(cx, |workspace, _| workspace.preview_find.is_none()));
 }
 
+/// In a Markdown preview, Page Down and Page Up scroll by a page (including
+/// right after opening and after closing the find bar), and hitting the
+/// bottom doesn't trap Page Up.
+#[gpui_kit::test]
+fn the_preview_pages_up_and_down(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_global(Config::default());
+        cx.bind_keys(crate::find_bar::keymap());
+        cx.bind_keys(super::preview_keymap());
+    });
+    let text: String = (0..80).map(|i| format!("Paragraph {i}: some text in the preview.\n\n")).collect();
+    let (workspace, cx) = cx.add_window_view(|window, cx| {
+        let mut workspace = Workspace::new(PathBuf::from("/page-test"), None, true, "page-test".into(), window, cx);
+        workspace.hide_panel(Panel::Files, cx);
+        workspace.hide_panel(Panel::Terminals, cx);
+        let mut tab = workspace.new_tab(PathBuf::from("/page-test/README.md"), false, window, cx);
+        tab.content = Content::Ready;
+        tab.editor.update(cx, |state, cx| state.set_value(&text, window, cx));
+        tab.preview(&text, window, cx);
+        workspace.tabs.push(tab);
+        workspace.activate(0, window, cx);
+        workspace
+    });
+    cx.simulate_resize(size(px(700.), px(400.)));
+    cx.run_until_parked();
+    workspace.update_in(cx, |workspace, window, cx| workspace.focus_active(window, cx));
+    let scroll_y = |cx: &mut VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let text = workspace.tabs[0].rendered().expect("preview");
+            -text.read(cx).list_state().scroll_px_offset_for_scrollbar().y
+        })
+    };
+    let max_y = |cx: &mut VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let text = workspace.tabs[0].rendered().expect("preview");
+            text.read(cx).list_state().max_offset_for_scrollbar().y
+        })
+    };
+    assert_eq!(scroll_y(cx), px(0.));
+    assert!(max_y(cx) > px(600.), "long enough to scroll: {:?}", max_y(cx));
+
+    cx.simulate_keystrokes("pagedown");
+    cx.run_until_parked();
+    let after_down = scroll_y(cx);
+    assert!(after_down > px(150.), "pagedown moved down: {after_down:?}");
+
+    cx.simulate_keystrokes("pageup");
+    cx.run_until_parked();
+    assert_eq!(scroll_y(cx), px(0.), "pageup returned to top");
+
+    // Page down past the end, then page up once: must move up immediately.
+    for _ in 0..20 {
+        cx.simulate_keystrokes("pagedown");
+    }
+    cx.run_until_parked();
+    let bottom = scroll_y(cx);
+    assert!(bottom > px(400.), "reached bottom: {bottom:?}");
+    cx.simulate_keystrokes("pageup");
+    cx.run_until_parked();
+    let back_up = scroll_y(cx);
+    assert!(back_up < bottom - px(100.), "pageup from bottom: {back_up:?} vs {bottom:?}");
+
+    // Closing the find bar returns focus to the preview so paging keeps working.
+    cx.simulate_keystrokes("secondary-f escape");
+    cx.run_until_parked();
+    let before = scroll_y(cx);
+    cx.simulate_keystrokes("pageup");
+    cx.run_until_parked();
+    assert!(scroll_y(cx) < before, "pageup after closing find bar");
+}
+
 /// In the Graph tab, Cmd-F over an open commit finds in its lines and its
 /// message; Enter goes to the next match, and Escape closes the find bar,
 /// not the commit.

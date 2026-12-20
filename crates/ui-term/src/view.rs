@@ -108,6 +108,7 @@ pub struct TerminalView {
     marked_text: Option<String>,
     layout: Rc<StdCell<Option<GridLayout>>>,
     selecting: bool,
+    page_click: Option<AlacPoint>,
     /// Where the mouse is while dragging a selection, inside or outside the view.
     drag_position: Point<Pixels>,
     /// Scrolls while a dragged selection is past the top or bottom edge.
@@ -158,6 +159,7 @@ impl TerminalView {
             marked_text: None,
             layout: Rc::default(),
             selecting: false,
+            page_click: None,
             drag_position: Point::default(),
             autoscroll: None,
             scroll_remainder: 0.,
@@ -302,6 +304,7 @@ impl TerminalView {
         if event.button != MouseButton::Left {
             return;
         }
+        self.page_click = (self.local && event.click_count == 1 && event.modifiers == Modifiers::default()).then_some(point);
         self.selecting = true;
         self.drag_position = event.position;
         if event.modifiers.shift && event.click_count == 1 && self.has_selection(cx) {
@@ -346,7 +349,20 @@ impl TerminalView {
 
     fn mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         if self.selecting {
+            let click = self.page_click.take();
             self.end_selection(cx);
+            // Only explicit HTML links get a plain click. Preserve drag
+            // selection, application mouse reporting and Cmd-click for text.
+            if let Some(start) = click
+                && event.button == MouseButton::Left
+                && event.modifiers == Modifiers::default()
+                && !self.has_selection(cx)
+                && self.point_at(event.position, cx).is_some_and(|(point, _)| point == start)
+                && let Some(link) = self.explicit_link(start, cx)
+                && matches!(&link.link, Link::Path { path, line: None, .. } if crate::links::html_page(path))
+            {
+                self.open_link(link.link, cx);
+            }
         } else if self.reports_mouse(&event.modifiers, cx) {
             self.report_mouse(event.button, false, false, event.position, event.modifiers, cx);
         }
@@ -374,6 +390,7 @@ impl TerminalView {
     }
 
     pub(crate) fn end_selection(&mut self, cx: &mut Context<Self>) {
+        self.page_click = None;
         self.selecting = false;
         self.autoscroll = None;
         if !self.has_selection(cx) {
@@ -508,18 +525,28 @@ impl TerminalView {
         self.terminal.update(cx, |terminal, _| terminal.write_raw(bytes));
     }
 
+    fn explicit_link(&self, point: AlacPoint, cx: &App) -> Option<HoveredLink> {
+        let terminal = self.terminal.read(cx);
+        let (uri, cells) = terminal.hyperlink_at(point)?;
+        let mut link = hyperlink(&uri);
+        if let Link::Path { path, .. } = &mut link
+            && path.is_relative()
+            && let Some(cwd) = terminal.cwd()
+        {
+            *path = cwd.join(&*path);
+        }
+        Some(HoveredLink { link, cells })
+    }
+
     /// Link (path or URL) at a point, looking at the whole logical line.
     /// First as if the rows whose text reaches the edge went on in the next
     /// one; if that finds nothing, only across the rows the terminal wrapped.
     /// An OSC 8 hyperlink there goes first: what it shows may not be its URI.
     fn link_at(&self, point: AlacPoint, cx: &App) -> Option<HoveredLink> {
-        let terminal = self.terminal.read(cx);
-        if let Some((uri, cells)) = terminal.hyperlink_at(point) {
-            return Some(HoveredLink {
-                link: hyperlink(&uri),
-                cells,
-            });
+        if let Some(link) = self.explicit_link(point, cx) {
+            return Some(link);
         }
+        let terminal = self.terminal.read(cx);
         let cwd = terminal.cwd();
         let joined = terminal.logical_line(point.line, true);
         let wrapped = terminal.logical_line(point.line, false);
@@ -1206,6 +1233,32 @@ mod tests {
         });
         cx.simulate_mouse_move(cell(1, 6), None, Modifiers::command());
         view.read_with(cx, |view, _| assert!(view.hovered_link.is_none()));
+    }
+
+    #[gpui_kit::test]
+    fn click_label_opens_relative_html_page(cx: &mut TestAppContext) {
+        let text = "\x1b]8;;runs/drive-graphics/circuitos.html\x1b\\Ver las cinco comparativas antes y después\x1b]8;;\x1b\\";
+        let (terminal, _, _sender) = terminal(cx, text.as_bytes());
+        let (view, cx) = cx.add_window_view(|window, cx| TerminalView::new(terminal, true, window, cx));
+        let opened = Rc::new(RefCell::new(Vec::new()));
+        let paths = opened.clone();
+        let _subscription = cx.update(|_, cx| {
+            cx.subscribe(&view, move |_, event: &TerminalViewEvent, _| {
+                if let TerminalViewEvent::OpenPath { path, .. } = event {
+                    paths.borrow_mut().push(path.clone());
+                }
+            })
+        });
+        cx.run_until_parked();
+        let cell = cells(&view, cx);
+        let none = Modifiers::default();
+        cx.simulate_mouse_down(cell(0, 3), MouseButton::Left, none);
+        cx.simulate_mouse_up(cell(0, 3), MouseButton::Left, none);
+        assert_eq!(*opened.borrow(), [PathBuf::from("runs/drive-graphics/circuitos.html")]);
+        cx.simulate_mouse_down(cell(0, 5), MouseButton::Left, none);
+        cx.simulate_mouse_move(cell(0, 14), Some(MouseButton::Left), none);
+        cx.simulate_mouse_up(cell(0, 14), MouseButton::Left, none);
+        assert_eq!(opened.borrow().len(), 1);
     }
 
     /// Shift-click extends the selection to where it's clicked.

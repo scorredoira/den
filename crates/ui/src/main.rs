@@ -384,6 +384,7 @@ fn bind_keys(cx: &mut App) {
     cx.bind_keys(file_tree::keymap());
     cx.bind_keys(history::keymap());
     cx.bind_keys(find_bar::keymap());
+    cx.bind_keys(workspace::preview_keymap());
     #[cfg(target_os = "macos")]
     cx.bind_keys([
         KeyBinding::new("cmd-h", Hide, None),

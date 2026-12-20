@@ -65,23 +65,34 @@ pub fn link_at(line: &str, col: usize, cwd: Option<&Path>, local: bool) -> Optio
     plausible.then_some((Link::Path { path, line, column, end: to }, range))
 }
 
-/// What an OSC 8 hyperlink's URI opens: a `file://` URI, the file in the
-/// editor at the line its fragment (`#L12`, `#L12C5`, `#L40-L49`) or its
-/// `:line[:column]` end names; anything else, as a URL.
+/// A local HTML page linked for viewing, without a source position.
+pub fn html_page(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm"))
+}
+
+/// OSC 8 can hide a bare file path behind a label. Keep protocol links
+/// (including mailto) as URLs and parse file targets like file:// URIs.
 pub fn hyperlink(uri: &str) -> Link {
-    let Some(rest) = uri.strip_prefix("file://") else {
-        return Link::Url(uri.to_string());
-    };
+    let file = uri.strip_prefix("file://");
+    let rest = file.unwrap_or(uri);
     let (rest, fragment) = match rest.split_once('#') {
         Some((rest, fragment)) => (rest, Some(fragment)),
         None => (rest, None),
     };
     let rest = rest.split_once('?').map_or(rest, |(path, _)| path);
-    // The host, if any (`file://host/path`), is this machine's.
-    let Some(slash) = rest.find('/') else {
-        return Link::Url(uri.to_string());
+    let rest = if file.is_some() {
+        let Some(slash) = rest.find('/') else {
+            return Link::Url(uri.to_string());
+        };
+        &rest[slash..]
+    } else {
+        let (name, _) = split_end(rest);
+        let (name, _, _) = split_position(name);
+        if name.is_empty() || rest.starts_with("//") || (!Path::new(name).has_root() && name.split('/').next().unwrap_or_default().contains(':')) {
+            return Link::Url(uri.to_string());
+        }
+        rest
     };
-    let rest = &rest[slash..];
     let decoded = percent_decode(rest);
     let (word, mut end) = split_end(&decoded);
     let (path, mut line, mut column) = split_position(word);
@@ -210,6 +221,9 @@ mod tests {
             column,
             end,
         };
+        assert_eq!(hyperlink("runs/drive-graphics/circuitos.html"), path("runs/drive-graphics/circuitos.html", None, None, None));
+        assert_eq!(hyperlink("/tmp/a%20b.html#L8"), path("/tmp/a b.html", Some(8), None, None));
+        assert_eq!(hyperlink("mailto:user@example.org"), Link::Url("mailto:user@example.org".into()));
         assert_eq!(hyperlink("file:///a/b%20c.go"), path("/a/b c.go", None, None, None));
         assert_eq!(hyperlink("file://host/a/b.go#L169-L177"), path("/a/b.go", Some(169), None, Some((177, None))));
         assert_eq!(hyperlink("file:///a/b.go#L3C5"), path("/a/b.go", Some(3), Some(5), None));
