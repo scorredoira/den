@@ -67,6 +67,7 @@ pub type TermId = u64;
     ReplaceAgent { exe: PathBuf }
     LspRename { root: PathBuf, path: PathBuf, text: String, line: u32, column: u32, name: String, unsaved: Vec<PathBuf> }
     TermLook { term: TermId, colors: Vec<(u8, u8, u8)>, cell_width: u16, cell_height: u16 }
+    TaskCreateFrom { repo: PathBuf, name: String, base: Option<String>, open: bool }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] pub struct IdeSelection {
     pub file: PathBuf
@@ -136,6 +137,7 @@ pub type TermId = u64;
     Unmerged { limit: usize }
     Graph { query: String, file: Option<String>, skip: usize, limit: usize }
     FindGraph { query: String, scope: GraphScope, file: Option<String>, all: bool, skip: usize, limit: usize }
+    DefaultBranch
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)] pub enum GraphScope {
     #[default] Message

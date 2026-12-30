@@ -296,45 +296,88 @@ impl Den {
             return;
         };
         if let Some(repo) = self.task(&key).map(|task| task.repo.clone()) {
-            self.start_new_task(key.host, repo, true, window, cx);
+            self.start_new_task(key.host, repo, window, cx);
         }
     }
 
-    /// With `dialog`, named in a dialog; otherwise in a row under its
-    /// project, unfolded, in the Workspaces panel.
-    pub(super) fn start_new_task(&mut self, host: SharedString, repo: PathBuf, dialog: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.client(&host).is_none() {
+    /// Opens the New Worktree dialog for `repo` on `host`, loading its local
+    /// branches and saved base branch (defaulting to `master`).
+    pub(super) fn start_new_task(&mut self, host: SharedString, repo: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(client) = self.client(&host) else {
             return;
-        }
-        if !dialog {
-            let project = TaskKey { host: host.clone(), path: repo.clone() };
-            self.set_project_folded(&project, false, cx);
-            if let Some(workspace) = self.active_workspace() {
-                workspace.update(cx, |workspace, cx| workspace.show_panel(Panel::Workspaces, cx));
-            }
-        }
+        };
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("branch name"));
-        let subscription = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| match event {
+        let base = cx.new(|cx| {
+            SelectState::new(SearchableVec::new(Vec::<String>::new()), None, window, cx).searchable(true)
+        });
+        let input_sub = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| match event {
             InputEvent::PressEnter { .. } => this.create_task(window, cx),
-            // Like a new file in the tree: clicking elsewhere drops it,
-            // unless it's already being created.
-            InputEvent::Blur if this.new_task.as_ref().is_some_and(|form| !form.busy) => {
-                this.new_task = None;
-                cx.notify();
-            }
+            InputEvent::Change => cx.notify(),
             _ => {}
         });
-        input.update(cx, |input, cx| input.focus(window, cx));
+        let base_sub = cx.subscribe_in(&base, window, |this, _, event: &SelectEvent<SearchableVec<String>>, window, cx| {
+            if let SelectEvent::Confirm(_) = event
+                && let Some(form) = &this.new_task
+            {
+                form.input.update(cx, |input, cx| input.focus(window, cx));
+                cx.notify();
+            }
+        });
+        // Deferred so opening from a context menu doesn't steal focus back
+        // when the menu closes.
+        cx.defer_in(window, {
+            let input = input.clone();
+            move |_, window, cx| input.update(cx, |input, cx| input.focus(window, cx))
+        });
+        let (fetch_host, fetch_repo) = (host.clone(), repo.clone());
         self.new_task = Some(NewTaskInput {
             host,
             repo,
-            dialog,
             input,
+            base,
+            branches_loaded: false,
             busy: false,
             error: None,
-            _subscription: subscription,
+            _subscriptions: vec![input_sub, base_sub],
         });
         cx.notify();
+
+        cx.spawn_in(window, async move |this, cx| {
+            let branches_resp = client.request(Request::Git { path: fetch_repo.clone(), op: GitOp::Branches }).await;
+            let default_resp = client.request(Request::Git { path: fetch_repo.clone(), op: GitOp::DefaultBranch }).await;
+            let (current, branches) = match branches_resp {
+                Ok(Response::Branches { current, branches }) => (current, branches),
+                _ => (None, Vec::new()),
+            };
+            let saved = match default_resp {
+                Ok(Response::Text(branch)) if !branch.is_empty() => Some(branch),
+                _ => None,
+            };
+            let chosen = saved
+                .filter(|b| branches.contains(b))
+                .or_else(|| branches.iter().find(|b| b.as_str() == "master").cloned())
+                .or_else(|| branches.iter().find(|b| b.as_str() == "main").cloned())
+                .or_else(|| current.filter(|b| branches.contains(b)))
+                .or_else(|| branches.first().cloned());
+            this.update_in(cx, |this, window, cx| {
+                if let Some(form) = &mut this.new_task
+                    && form.host == fetch_host
+                    && form.repo == fetch_repo
+                {
+                    form.branches_loaded = !branches.is_empty();
+                    form.base.update(cx, |select, cx| {
+                        let already_chosen = select.selected_value().cloned();
+                        select.set_items(SearchableVec::new(branches), window, cx);
+                        if let Some(branch) = already_chosen.or(chosen) {
+                            select.set_selected_value(&branch, window, cx);
+                        }
+                    });
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     pub(super) fn create_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -351,10 +394,10 @@ impl Den {
         }
         form.busy = true;
         form.error = None;
-        let (host, repo) = (form.host.clone(), form.repo.clone());
+        let (host, repo, base) = (form.host.clone(), form.repo.clone(), form.base.read(cx).selected_value().cloned());
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
-            let result = client.request(Request::TaskCreate { repo, name, open: false }).await;
+            let result = client.request(Request::TaskCreateFrom { repo, name, base, open: false }).await;
             let tasks = list_tasks(&client).await;
             this.update_in(cx, |this, window, cx| {
                 if let (Ok(tasks), Some(host)) = (tasks, this.host_mut(&host)) {

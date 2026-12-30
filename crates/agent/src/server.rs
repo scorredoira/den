@@ -498,6 +498,16 @@ fn handle(state: &Shared, conn: ConnId, request: Request) -> Result<Reply> {
             }
             Ok(Response::Task(task))
         }),
+        Request::TaskCreateFrom { repo, name, base, open } => later(state, move |state| {
+            let task = tasks::add_repo(&repo).and_then(|repo| tasks::create_from(&repo, &name, base.as_deref()))?;
+            if open {
+                let path = task.path.clone();
+                state
+                    .locked()
+                    .broadcast_all(|| Event::OpenTask { path: path.clone() });
+            }
+            Ok(Response::Task(task))
+        }),
         Request::TaskRemove { path } => later(state, move |state| remove_task(state, &path, false)),
         Request::TaskForceRemove { path } => later(state, move |state| remove_task(state, &path, true)),
         Request::GitChanges { path, uncommitted } => later(state, move |_| {

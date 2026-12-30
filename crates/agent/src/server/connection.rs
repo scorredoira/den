@@ -216,6 +216,7 @@ pub(super) fn own_separators(request: &mut Request) {
         | Request::RepoAdd { path }
         | Request::RepoRemove { path }
         | Request::TaskCreate { repo: path, .. }
+        | Request::TaskCreateFrom { repo: path, .. }
         | Request::TaskRemove { path }
         | Request::TaskForceRemove { path }
         | Request::GitChanges { path, .. }

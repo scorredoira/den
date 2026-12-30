@@ -280,14 +280,9 @@ impl Den {
     /// enters the checkout; folded, the worktree of it used last, and its
     /// dot is the most urgent of all of them.
     pub(super) fn render_project(&self, project: TaskKey, group: &[(TaskKey, &TaskInfo)], cx: &mut Context<Self>) -> AnyElement {
-        let new_task = self
-            .new_task
-            .as_ref()
-            .filter(|form| !form.dialog && form.host == project.host && form.repo == project.path)
-            .map(|form| render_new_task(form, cx));
         let checkout = group.iter().find(|(key, _)| *key == project);
         let worktrees: Vec<&(TaskKey, &TaskInfo)> = group.iter().filter(|(key, _)| *key != project).collect();
-        let tree = !worktrees.is_empty() || new_task.is_some();
+        let tree = !worktrees.is_empty();
         let folded = tree && Config::get(cx).folded_projects.contains(&project.config());
         let active = match folded {
             true => self.active_project().as_ref() == Some(&project),
@@ -328,7 +323,7 @@ impl Den {
                 format!("New Worktree in {name}…"),
                 cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
-                    this.start_new_task(host.clone(), repo.clone(), false, window, cx)
+                    this.start_new_task(host.clone(), repo.clone(), window, cx)
                 }),
                 cx,
             )
@@ -397,7 +392,7 @@ impl Den {
                     menu.when(git, |menu| {
                         menu.item(
                             menu::item(format!("New Worktree in {name}…"), &weak, move |this, window, cx| {
-                                this.start_new_task(create.host.clone(), create.path.clone(), false, window, cx)
+                                this.start_new_task(create.host.clone(), create.path.clone(), window, cx)
                             })
                             .disabled(!connected),
                         )
@@ -463,7 +458,7 @@ impl Den {
             .filter(|(target, _)| *target == project)
             .map(|(_, error)| div().mx_3().mb_1().child(error_text(error.clone(), cx)));
         let rows: Vec<AnyElement> = match tree && !folded {
-            true => worktrees.iter().map(|(key, task)| self.render_task(key, task, cx)).chain(new_task).collect(),
+            true => worktrees.iter().map(|(key, task)| self.render_task(key, task, cx)).collect(),
             false => Vec::new(),
         };
         let line = cx.theme().sidebar_border;
@@ -571,7 +566,7 @@ impl Den {
                     menu.when(git, |menu| {
                         menu.item(
                             menu::item(format!("New Worktree in {repo_name}…"), &weak, move |this, window, cx| {
-                                this.start_new_task(create.host.clone(), repo.clone(), false, window, cx)
+                                this.start_new_task(create.host.clone(), repo.clone(), window, cx)
                             })
                             .disabled(!connected),
                         )

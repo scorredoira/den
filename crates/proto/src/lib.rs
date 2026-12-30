@@ -244,6 +244,9 @@ pub enum Request {
     /// `cell_width` and `cell_height` in pixels. Sent as a notification
     /// whenever they change.
     TermLook { term: TermId, colors: Vec<(u8, u8, u8)>, cell_width: u16, cell_height: u16 },
+    /// Like `TaskCreate`, branching off `base` when given (and remembering it
+    /// as the repo's default base branch in local git config).
+    TaskCreateFrom { repo: PathBuf, name: String, base: Option<String>, open: bool },
 }
 
 /// The file in front in an editor, and what's selected in it (the cursor
@@ -402,6 +405,9 @@ pub enum GitOp {
     /// As `Graph`, but of `HEAD` alone (as gitk shows it) unless `all`, and
     /// `query` looked for in `scope`.
     FindGraph { query: String, scope: GraphScope, file: Option<String>, all: bool, skip: usize, limit: usize },
+    /// Responds `Text`: the repo's base branch (`den.baseBranch` in git config,
+    /// else local `master` or `main`), or empty if none.
+    DefaultBranch,
 }
 
 /// Where the history's search looks.

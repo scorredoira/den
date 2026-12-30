@@ -11,13 +11,33 @@ use std::{
 use anyhow::{Result, bail};
 use proto::{ChangedFile, CommitInfo, GitOp, GitStatus, GraphCommit, GraphScope, Response};
 
-/// The repo's main branch: the local `master` or `main`. Only the local repo
-/// counts: remotes are never looked at.
+/// The repo's main branch: `den.baseBranch` in git config if set and present
+/// locally, else the local `master` or `main`. Only the local repo counts:
+/// remotes are never looked at.
 pub(crate) fn default_branch(dir: &Path) -> Option<String> {
+    if let Ok(branch) = git(dir, &["config", "--get", "den.baseBranch"]) {
+        let branch = branch.trim();
+        if !branch.is_empty()
+            && git(dir, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]).is_ok()
+        {
+            return Some(branch.to_string());
+        }
+    }
     ["master", "main"]
         .into_iter()
         .find(|branch| git(dir, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]).is_ok())
         .map(str::to_string)
+}
+
+/// Saves `branch` as this repo's base branch in local git config
+/// (`den.baseBranch`), so new worktrees, diffs and cleanup use it.
+pub(crate) fn set_default_branch(dir: &Path, branch: &str) -> Result<()> {
+    let branch = revision(branch)?;
+    if git(dir, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]).is_err() {
+        bail!("branch {branch} does not exist");
+    }
+    git(dir, &["config", "--local", "den.baseBranch", branch])?;
+    Ok(())
 }
 
 /// Comparison point: the commit where the task branched off the main
@@ -215,6 +235,7 @@ pub fn run(dir: &Path, op: GitOp) -> Result<Response> {
         GitOp::FindGraph { query, scope, file, all, skip, limit } => {
             Ok(Response::Graph(graph(dir, &query, scope, file.as_deref(), all, skip, limit)?))
         }
+        GitOp::DefaultBranch => Ok(Response::Text(default_branch(dir).unwrap_or_default())),
     }
 }
 
@@ -364,7 +385,7 @@ fn search(dir: &Path, query: &str, skip: usize, limit: usize) -> Result<Vec<Comm
 
 /// Each commit starts with a record separator, and its body is followed by
 /// a unit separator: what `--name-only` adds comes after it, in its record.
-const GRAPH_FORMAT: &str = "--format=%x1e%H%x1f%h%x1f%an%x1f%ae%x1f%ad%x1f%P%x1f%D%x1f%s%x1f%b%x1f";
+const GRAPH_FORMAT: &str = "--format=%x1e%H%x1f%h%x1f%an%x1f%ae%x1f%cd%x1f%P%x1f%D%x1f%s%x1f%b%x1f";
 
 /// The history of `HEAD` or, with `all`, of every branch, tag and remote,
 /// for its graph. A search of the message or of the paths reads all of it

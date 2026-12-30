@@ -21,6 +21,7 @@ use gpui_kit::component::{
     kbd::Kbd,
     menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu},
     resizable_panel,
+    select::{SearchableVec, Select, SelectEvent, SelectState},
     tooltip::Tooltip,
     v_flex,
 };
@@ -145,16 +146,18 @@ struct ServerWindow {
     start: Option<Option<PathBuf>>,
 }
 
-/// A new worktree being named, in a row under its repo or, from its
-/// shortcut, in a dialog wherever you are.
+/// A new worktree being named, in a dialog over the window.
 struct NewTaskInput {
     host: SharedString,
     repo: PathBuf,
-    dialog: bool,
     input: Entity<InputState>,
+    /// Base branch picker; defaults to the repo's configured base branch,
+    /// else `master` / `main`.
+    base: Entity<SelectState<SearchableVec<String>>>,
+    branches_loaded: bool,
     busy: bool,
     error: Option<SharedString>,
-    _subscription: Subscription,
+    _subscriptions: Vec<Subscription>,
 }
 
 /// A task being dragged to reorder (within its server).
@@ -1715,7 +1718,7 @@ impl Render for Den {
                     .or_else(|| self.folder_picker.as_ref().map(|(picker, _)| picker.clone().into_any_element()))
                     .map(|picker| div().absolute().top(px(44.)).left_0().right_0().flex().justify_center().child(picker)),
             )
-            .children(self.new_task.as_ref().filter(|form| form.dialog).map(|form| render_new_task_dialog(form, cx)))
+            .children(self.new_task.as_ref().map(|form| render_new_task_dialog(form, cx)))
             .children(self.about.as_ref().map(|focus| self.render_about(focus, cx)))
             .children(self.confirm_remove.as_ref().map(|(key, focus, at_risk)| self.render_confirm_remove(key, focus, at_risk.as_ref(), cx)))
             .children(
@@ -1904,41 +1907,25 @@ fn kind_icon(task: &TaskInfo) -> &'static str {
     if task.main { "icons/folder.svg" } else { "icons/git-branch.svg" }
 }
 
-/// The worktree being named: a row at the end of its repo's worktrees, like
-/// a new file in the tree.
-fn render_new_task(form: &NewTaskInput, cx: &App) -> AnyElement {
-    let theme = cx.theme();
-    let name = form.input.read(cx).value().trim().to_string();
-    v_flex()
-        .child(
-            h_flex()
-                .h(px(26.))
-                .px_3()
-                .gap_2()
-                .text_ui(cx)
-                .child(svg().path("icons/git-branch.svg").size(px(14.)).flex_none().text_color(theme.muted_foreground))
-                .child(if form.busy {
-                    h_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap_2()
-                        .text_color(theme.muted_foreground)
-                        .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().child(name))
-                        .child(spinner(theme.muted_foreground))
-                        .into_any_element()
-                } else {
-                    div().flex_1().min_w_0().child(Input::new(&form.input).xsmall()).into_any_element()
-                }),
-        )
-        .children(form.error.clone().map(|error| div().px_3().pb_1().child(error_text(error, cx))))
-        .into_any_element()
-}
-
-/// The worktree being named from its shortcut: a dialog over everything,
-/// under its repo's name. Enter creates it, Esc or a click outside drops it.
+/// The New Worktree dialog: name, base branch selector (remembered per repo),
+/// and Cancel / Create actions. Enter creates it, Esc or clicking outside drops it.
 fn render_new_task_dialog(form: &NewTaskInput, cx: &mut Context<Den>) -> AnyElement {
     let theme = cx.theme();
     let repo = form.repo.file_name().map_or_else(|| form.repo.display().to_string(), |name| name.to_string_lossy().into_owned());
+    let name = form.input.read(cx).value().trim().to_string();
+    let can_create = !name.is_empty() && !form.busy;
+    let busy = form.busy;
+
+    let base_picker = div().flex_1().min_w_0().child(
+        Select::new(&form.base)
+            .xsmall()
+            .placeholder("master")
+            .search_placeholder("Search branch…")
+            .highlight_matches(true)
+            .menu_max_h(px(300.))
+            .disabled(busy || !form.branches_loaded),
+    );
+
     div()
         .absolute()
         .inset_0()
@@ -1947,6 +1934,11 @@ fn render_new_task_dialog(form: &NewTaskInput, cx: &mut Context<Den>) -> AnyElem
         .justify_center()
         .bg(gpui_kit::black().opacity(0.25))
         .occlude()
+        .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| {
+            if !busy {
+                this.cancel(window, cx);
+            }
+        }))
         .child(
             v_flex()
                 .w(px(400.))
@@ -1959,14 +1951,67 @@ fn render_new_task_dialog(form: &NewTaskInput, cx: &mut Context<Den>) -> AnyElem
                 .bg(theme.popover)
                 .shadow_lg()
                 .text_ui(cx)
-                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                    if event.keystroke.key == "escape" {
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "escape" && !busy {
                         this.cancel(window, cx);
                         cx.stop_propagation();
                     }
                 }))
                 .child(div().text_base().font_semibold().child(format!("New worktree in {repo}")))
-                .child(render_new_task(form, cx)),
+                .child(
+                    h_flex()
+                        .h(px(28.))
+                        .gap_2()
+                        .items_center()
+                        .child(svg().path("icons/git-branch.svg").size(px(14.)).flex_none().text_color(theme.muted_foreground))
+                        .child(if busy {
+                            h_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap_2()
+                                .items_center()
+                                .text_color(theme.muted_foreground)
+                                .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().child(name))
+                                .child(spinner(theme.muted_foreground))
+                                .into_any_element()
+                        } else {
+                            div().flex_1().min_w_0().child(Input::new(&form.input).xsmall()).into_any_element()
+                        }),
+                )
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(div().text_color(theme.muted_foreground).child("From"))
+                        .child(base_picker),
+                )
+                .children(form.error.clone().map(|error| error_text(error, cx)))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .justify_end()
+                        .child(
+                            dialog_button("new-task-cancel", "Cancel", cx).when(!busy, |el| {
+                                el.on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx)))
+                            }),
+                        )
+                        .child(
+                            div()
+                                .id("new-task-create")
+                                .px_3()
+                                .py_1()
+                                .rounded(theme.radius)
+                                .bg(theme.primary)
+                                .text_color(theme.primary_foreground)
+                                .when(can_create, |el| {
+                                    el.hover(|style| style.bg(theme.primary_hover))
+                                        .on_click(cx.listener(|this, _, window, cx| this.create_task(window, cx)))
+                                })
+                                .when(!can_create, |el| el.opacity(0.5))
+                                .child("Create"),
+                        ),
+                ),
         )
         .into_any_element()
 }

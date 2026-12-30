@@ -160,12 +160,22 @@ fn worktrees(repo: &Path) -> Result<Vec<TaskInfo>> {
 
 /// Creates task `name` in the repo of `path` (a worktree works too) and
 /// returns it: a worktree at `<repo>_worktrees/<name>` on branch `name`,
-/// new off the main checkout's HEAD unless it exists, then the repo's
+/// new off the repo's base branch unless it exists, then the repo's
 /// `.den/setup` if it has one.
 pub fn create(path: &Path, name: &str) -> Result<TaskInfo> {
+    create_from(path, name, None)
+}
+
+/// Like `create`, branching off `base` when given (and remembering it as the
+/// repo's base branch in local git config).
+pub fn create_from(path: &Path, name: &str, base: Option<&str>) -> Result<TaskInfo> {
     let repo = &main_checkout(path)?;
     if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || "-_./".contains(c)) {
         bail!("invalid task name: use letters, digits, `-`, `_`, `.` or `/`");
+    }
+    let base = base.map(str::trim).filter(|b| !b.is_empty());
+    if let Some(base) = base {
+        crate::git::set_default_branch(repo, base)?;
     }
     let target = container(repo).join(name.replace('/', "-"));
     if target.exists() {
@@ -176,11 +186,19 @@ pub fn create(path: &Path, name: &str) -> Result<TaskInfo> {
     }
     let target_text = dunce::simplified(&target).to_string_lossy().into_owned();
     let exists = git(repo, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{name}")]).is_ok();
-    let args: Vec<&str> = if exists {
+    let start = if exists {
+        None
+    } else {
+        base.map(str::to_string).or_else(|| crate::git::default_branch(repo))
+    };
+    let mut args = if exists {
         vec!["worktree", "add", &target_text, name]
     } else {
         vec!["worktree", "add", "-b", name, &target_text]
     };
+    if let Some(start) = start.as_deref() {
+        args.push(start);
+    }
     let output = crate::platform::command("git").args(args).current_dir(repo).output()?;
     if !output.status.success() {
         bail!("could not create the task:\n{}", output_log(&output).trim());
@@ -529,6 +547,39 @@ mod tests {
         remove(&merging.path, true).unwrap();
         assert!(!merging.path.exists());
         assert_eq!(worktrees(&repo).unwrap().len(), 1);
+    }
+
+    /// A chosen base branch is used and remembered for later worktrees and cleanup.
+    #[test]
+    fn creates_from_chosen_base_branch_and_remembers_it() {
+        let repo = repo("base-branch");
+        run(&repo, &["checkout", "-q", "-b", "dev"]);
+        run(&repo, &["-c", "user.email=a@b", "-c", "user.name=a", "commit", "-q", "--allow-empty", "-m", "on dev"]);
+        let dev_head = git(&repo, &["rev-parse", "dev"]).unwrap();
+        run(&repo, &["checkout", "-q", "master"]);
+        let master_head = git(&repo, &["rev-parse", "master"]).unwrap();
+        assert_ne!(dev_head, master_head);
+
+        // Default before setting anything is master.
+        assert_eq!(crate::git::default_branch(&repo).as_deref(), Some("master"));
+
+        // Creating from dev branches off dev and remembers dev as default.
+        let first = create_from(&repo, "feat-1", Some("dev")).unwrap();
+        assert_eq!(git(&first.path, &["rev-parse", "HEAD"]).unwrap(), dev_head);
+        assert_eq!(crate::git::default_branch(&repo).as_deref(), Some("dev"));
+
+        // Subsequent create without explicit base also branches off dev.
+        let second = create(&repo, "feat-2").unwrap();
+        assert_eq!(git(&second.path, &["rev-parse", "HEAD"]).unwrap(), dev_head);
+
+        // Removing a branch merged into dev deletes the branch even though master doesn't have it.
+        remove(&second.path, false).unwrap();
+        assert!(git(&repo, &["rev-parse", "--verify", "--quiet", "refs/heads/feat-2"]).is_err());
+
+        // Switching back to master works and is remembered.
+        let third = create_from(&repo, "feat-3", Some("master")).unwrap();
+        assert_eq!(git(&third.path, &["rev-parse", "HEAD"]).unwrap(), master_head);
+        assert_eq!(crate::git::default_branch(&repo).as_deref(), Some("master"));
     }
 
     /// fish or nu can't run the sh command line: only their PATH is used.
