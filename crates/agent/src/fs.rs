@@ -290,9 +290,9 @@ pub fn watch_all(
     // A changed path, or (`true`) a folder where something ignored changed.
     let (tx, rx) = mpsc::channel::<(PathBuf, bool)>();
     let ignored = Ignored::new(root);
-    let git_dir = git.then(|| git_dir(root)).flatten();
+    let git_dirs = git.then(|| git_dirs(root)).flatten();
     let marker = root.join(".git");
-    let watched_git = git_dir.clone();
+    let watched_git = git_dirs.clone();
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
         // Opening or reading isn't a change (on Linux inotify reports it): git
         // reading the tree would otherwise trigger a refresh that reads it again.
@@ -300,13 +300,23 @@ pub fn watch_all(
             && !event.kind.is_access()
         {
             for path in event.paths {
-                if let Some(git_dir) = &watched_git
-                    && path.starts_with(git_dir)
-                {
-                    if is_state(git_dir, &path) {
-                        let _ = tx.send((marker.clone(), false));
+                if let Some((git_dir, common_dir)) = &watched_git {
+                    if path.starts_with(git_dir) {
+                        if is_state(git_dir, &path) {
+                            let _ = tx.send((marker.clone(), false));
+                        }
+                        continue;
                     }
-                } else if !ignored.matches(&path) {
+                    if let Some(common_dir) = common_dir
+                        && path.starts_with(common_dir)
+                    {
+                        if is_shared_state(common_dir, &path) {
+                            let _ = tx.send((marker.clone(), false));
+                        }
+                        continue;
+                    }
+                }
+                if !ignored.matches(&path) {
                     let _ = tx.send((path, false));
                 } else if !ignored.in_git(&path)
                     && let Some(dir) = path.parent()
@@ -318,12 +328,25 @@ pub fn watch_all(
     })?;
     watcher.watch(root, RecursiveMode::Recursive)?;
     // `logs/HEAD` gets a line on every commit, checkout or reset; the git
-    // folder itself has the index, `HEAD` and `MERGE_HEAD`.
-    if let Some(git_dir) = &git_dir {
+    // folder itself has the index, `HEAD`, `MERGE_HEAD` and `packed-refs`;
+    // `refs/` has branches, tags and remotes (in the common git folder for
+    // a worktree).
+    if let Some((git_dir, common_dir)) = &git_dirs {
         watcher.watch(git_dir, RecursiveMode::NonRecursive)?;
         let logs = git_dir.join("logs");
         if logs.is_dir() {
             watcher.watch(&logs, RecursiveMode::NonRecursive)?;
+        }
+        let refs = git_dir.join("refs");
+        if refs.is_dir() {
+            watcher.watch(&refs, RecursiveMode::Recursive)?;
+        }
+        if let Some(common_dir) = common_dir {
+            watcher.watch(common_dir, RecursiveMode::NonRecursive)?;
+            let refs = common_dir.join("refs");
+            if refs.is_dir() {
+                watcher.watch(&refs, RecursiveMode::Recursive)?;
+            }
         }
     }
     std::thread::spawn(move || {
@@ -372,25 +395,49 @@ pub fn watch_file(path: &Path, changed: impl Fn(Vec<PathBuf>) + Send + 'static) 
     Ok(watcher)
 }
 
-/// The repo's own git folder: `root/.git`, or in a worktree the one git
-/// keeps for it inside the main repo.
-fn git_dir(root: &Path) -> Option<PathBuf> {
+/// The repo's own git folder (`root/.git`, or in a worktree the one git
+/// keeps for it inside the main repo), and in a worktree also the shared
+/// common git folder where branches, tags and remotes live.
+fn git_dirs(root: &Path) -> Option<(PathBuf, Option<PathBuf>)> {
     let output = crate::platform::command("git")
-        .args(["rev-parse", "--absolute-git-dir"])
+        .args(["rev-parse", "--absolute-git-dir", "--git-common-dir"])
         .current_dir(root)
         .output()
         .ok()?;
-    output
-        .status
-        .success()
-        .then(|| PathBuf::from(String::from_utf8_lossy(&output.stdout).trim()))
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let mut lines = stdout.lines().map(str::trim);
+    let git_dir = PathBuf::from(lines.next()?).canonicalize().ok()?;
+    let common_dir = lines
+        .next()
+        .map(PathBuf::from)
+        .map(|dir| if dir.is_absolute() { dir } else { root.join(dir) })
         .and_then(|dir| dir.canonicalize().ok())
+        .filter(|dir| *dir != git_dir);
+    Some((git_dir, common_dir))
 }
 
-/// A file in the git folder whose change means the status changed.
+/// A file in the git folder whose change means the status or refs changed.
 fn is_state(git_dir: &Path, path: &Path) -> bool {
-    path.strip_prefix(git_dir)
-        .is_ok_and(|rest| ["index", "HEAD", "MERGE_HEAD", "logs/HEAD"].iter().any(|state| rest == Path::new(state)))
+    path.strip_prefix(git_dir).is_ok_and(|rest| {
+        ["index", "HEAD", "MERGE_HEAD", "logs/HEAD"]
+            .iter()
+            .any(|state| rest == Path::new(state))
+            || is_ref(rest)
+    })
+}
+
+/// A file in a worktree's shared git folder whose change moves a branch,
+/// tag or remote.
+fn is_shared_state(common_dir: &Path, path: &Path) -> bool {
+    path.strip_prefix(common_dir).is_ok_and(is_ref)
+}
+
+fn is_ref(rest: &Path) -> bool {
+    rest == Path::new("packed-refs")
+        || (rest.starts_with("refs") && rest.extension().is_none_or(|ext| ext != "lock"))
 }
 
 /// What git ignores inside a folder: the `.gitignore` of each folder from
@@ -719,6 +766,16 @@ mod tests {
         let start = std::time::Instant::now();
         while !seen.lock().unwrap().contains(&task.join(".git")) {
             assert!(start.elapsed() < Duration::from_secs(5), "staging was never reported");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // Creating or deleting another branch only writes under `refs/`
+        // (in the main repo's common git folder for a worktree).
+        std::thread::sleep(Duration::from_millis(300));
+        seen.lock().unwrap().clear();
+        git(&main, &["branch", "other"]);
+        let start = std::time::Instant::now();
+        while !seen.lock().unwrap().contains(&task.join(".git")) {
+            assert!(start.elapsed() < Duration::from_secs(5), "branch creation was never reported");
             std::thread::sleep(Duration::from_millis(20));
         }
         let _ = std::fs::remove_dir_all(&dir);

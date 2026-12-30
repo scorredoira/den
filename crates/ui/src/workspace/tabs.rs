@@ -202,6 +202,9 @@ impl Workspace {
             Some(next) => {
                 self.active = Some(next);
                 self.group = self.tabs[next].group;
+                if self.graph_visible() {
+                    self.graph.update(cx, |graph, cx| graph.shown(cx));
+                }
                 cx.notify();
             }
         }
