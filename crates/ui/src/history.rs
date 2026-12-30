@@ -61,9 +61,12 @@ const LANE: f32 = 14.;
 
 /// The room the commits keep for their subject and author, in widths of
 /// the interface's font. Short of it, the author's column gives up its
-/// width down to its own.
+/// width down to its own; narrower still, author and date hide so the
+/// commit column stays readable.
 const SUBJECT_ROOM: f32 = 28.;
 const AUTHOR_ROOM: f32 = 9.;
+const COMMIT_MIN: f32 = 14.;
+const AUTHOR_MIN: f32 = 60.;
 
 /// A date as git gives it: `2026-10-21 09:41:14`.
 const DATE_CHARS: f32 = 19.;
@@ -256,6 +259,12 @@ impl HistoryView {
         self.stale = true;
         if visible {
             self.schedule(DEBOUNCE, cx);
+        } else {
+            // Drop any in-flight refresh so it cannot clear `stale` with
+            // older results after a newer change arrived.
+            self.listing += 1;
+            self.refresh = None;
+            self.loading = false;
         }
     }
 
@@ -328,6 +337,7 @@ impl HistoryView {
         let path = self.root.clone();
         let op = self.op(0, self.commits.len().max(PAGE), cx);
         self.listing += 1;
+        let listing = self.listing;
         self.loading = true;
         self.refresh = Some(cx.spawn(async move |this, cx| {
             if !delay.is_zero() {
@@ -335,6 +345,9 @@ impl HistoryView {
             }
             let response = read_graph(&client, path, op).await;
             this.update(cx, |this, cx| {
+                if this.listing != listing {
+                    return;
+                }
                 this.loading = false;
                 this.stale = false;
                 this.error = None;
@@ -1013,7 +1026,7 @@ impl HistoryView {
     fn render_rows(
         &mut self,
         range: Range<usize>,
-        widths: (Pixels, Pixels),
+        widths: (Option<Pixels>, Option<Pixels>),
         height: Pixels,
         focused: bool,
         cx: &mut Context<Self>,
@@ -1031,10 +1044,7 @@ impl HistoryView {
                 let selected = self.selected.as_ref() == Some(&commit.hash);
                 let head = commit.refs.iter().any(|name| name == "HEAD");
                 let row = graph.get(ix).cloned().unwrap_or_default();
-                // No cell clips (`overflow_hidden`): the text truncates itself, and a
-                // clip a row high would be what a drag selecting the text scrolls
-                // by, all the row being within its edges.
-                let cell = |width: Pixels| div().flex_none().w(width).px_2().whitespace_nowrap().text_ellipsis();
+                let cell = |width: Pixels| div().flex_none().w(width).px_2().overflow_hidden().whitespace_nowrap().text_ellipsis();
                 let hash = commit.hash.clone();
                 // selectable, in reading order: a drag goes across rows
                 let text = |col: usize, text: String| {
@@ -1055,26 +1065,31 @@ impl HistoryView {
                             .min_w_0()
                             .h_full()
                             .pl_1()
+                            .overflow_hidden()
                             .child(graph_cell(&row, head, cx))
                             // in the editor's font: every hash as wide, the subjects in line
                             .child(div().flex_none().pr_2().font_family(theme.mono_font_family.clone()).text_color(theme.muted_foreground).child(text(0, commit.short.clone())))
                             .child(h_flex().flex_none().gap_1().pr_1().children(ref_labels(&commit, cx)))
-                            .child(div().flex_1().min_w_0().whitespace_nowrap().text_ellipsis().child(text(1, commit.subject.clone()))),
+                            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(text(1, commit.subject.clone()))),
                     )
-                    .child(
-                        cell(widths.0)
-                            .id(("author", ix))
-                            .child(text(2, commit.author.clone()))
-                            .when(emails && !commit.email.is_empty(), |el| {
-                                el.child(div().flex_none().text_color(theme.muted_foreground).child(format!(" <{}>", commit.email)))
-                            })
-                            .when(!emails && !commit.email.is_empty(), |el| {
-                                let full = format!("{} <{}>", commit.author, commit.email);
-                                el.tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
-                            })
-                            .flex(),
-                    )
-                    .child(cell(widths.1).font_family(theme.mono_font_family.clone()).text_ui_small(cx).text_color(theme.muted_foreground).child(text(3, commit.date.clone())))
+                    .when_some(widths.0, |el, width| {
+                        el.child(
+                            cell(width)
+                                .id(("author", ix))
+                                .child(text(2, commit.author.clone()))
+                                .when(emails && !commit.email.is_empty(), |el| {
+                                    el.child(div().flex_none().text_color(theme.muted_foreground).child(format!(" <{}>", commit.email)))
+                                })
+                                .when(!emails && !commit.email.is_empty(), |el| {
+                                    let full = format!("{} <{}>", commit.author, commit.email);
+                                    el.tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
+                                })
+                                .flex(),
+                        )
+                    })
+                    .when_some(widths.1, |el, width| {
+                        el.child(cell(width).font_family(theme.mono_font_family.clone()).text_ui_small(cx).text_color(theme.muted_foreground).child(text(3, commit.date.clone())))
+                    })
                     .on_click(cx.listener(move |this, _, window, cx| {
                         // a drag that selected text is not a click
                         if !TextSelection::selected_text(window, cx).is_empty() {
@@ -1175,24 +1190,28 @@ impl HistoryView {
         let emails = Config::get(cx).history_emails;
         let size = Config::get(cx).font_size(crate::config::TextArea::Interface);
         let date = date_width(size - 1., window, cx);
-        let author = fit_author(f32::from(self.commits_width.get()) - f32::from(date), sizes.author(emails), size);
+        let total = f32::from(self.commits_width.get());
+        let (author_fit, show_date) = fit_columns(total, f32::from(date), sizes.author(emails), size);
         // Squeezed, it starts again from its room whenever it changes.
-        let squeezed = (author != sizes.author(emails)).then(|| f32::from(self.commits_width.get()).to_bits());
-        let state = self.columns.state(window.viewport_size().width, (squeezed, emails), cx).clone();
-        let widths = match state.read(cx).sizes().as_slice() {
-            [_, author] => (*author, date),
-            _ => (px(author), date),
-        };
+        let squeezed = author_fit.and_then(|author| (author != sizes.author(emails)).then(|| total.to_bits()));
+        let state = self.columns.state(window.viewport_size().width, (squeezed, author_fit.is_some(), emails), cx).clone();
+        let author_width = author_fit.map(|author| match state.read(cx).sizes().as_slice() {
+            [_, saved] => *saved,
+            _ => px(author),
+        });
+        let widths = (author_width, show_date.then_some(date));
         let theme = cx.theme();
         let title = |text: &'static str| div().px_2().h_full().flex().items_center().overflow_hidden().whitespace_nowrap().child(text);
-        let header = h_flex()
-            .size_full()
-            .child(
-                div().flex_1().min_w_0().h_full().child(
+        let commit_and_author = match author_fit {
+            Some(author) => div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .child(
                     h_resizable("history-columns")
                         .with_state(&state)
                         .child(resizable_panel().child(title("Commit").pl(px(LANE + 6.))))
-                        .child(resizable_panel().size(px(author)).size_range(px(60.)..px(1000.)).child(title("Author")))
+                        .child(resizable_panel().size(px(author)).size_range(px(AUTHOR_MIN)..px(1000.)).child(title("Author")))
                         .on_resize(move |state, _, cx| {
                             if let [_, author] = state.read(cx).sizes().as_slice() {
                                 let author = f32::from(*author);
@@ -1205,9 +1224,14 @@ impl HistoryView {
                                 });
                             }
                         }),
-                ),
-            )
-            .child(title("Date").flex_none().w(date));
+                )
+                .into_any_element(),
+            None => div().flex_1().min_w_0().h_full().child(title("Commit").pl(px(LANE + 6.))).into_any_element(),
+        };
+        let header = h_flex()
+            .size_full()
+            .child(commit_and_author)
+            .when(show_date, |el| el.child(title("Date").flex_none().w(date)));
         let height = px((size * 1.75).round());
         let count = self.commits.len();
         let empty = (count == 0 && !self.loading && self.error.is_none()).then_some("No commits");
@@ -1346,6 +1370,24 @@ impl HistoryView {
     }
 }
 
+/// Which secondary columns fit in `width` alongside Commit, and Author's
+/// width when shown: Author shrinks first, then hides, then Date hides.
+fn fit_columns(width: f32, date: f32, author: f32, font: f32) -> (Option<f32>, bool) {
+    if width <= 0. {
+        return (Some(author), true);
+    }
+    let commit_min = (COMMIT_MIN * font).max(100.);
+    if width < commit_min + date {
+        return (None, false);
+    }
+    let avail = width - date;
+    if avail < commit_min + AUTHOR_MIN {
+        return (None, true);
+    }
+    let fitted = fit_author(avail, author, font).clamp(AUTHOR_MIN, avail - commit_min);
+    (Some(fitted), true)
+}
+
 /// The author's width in `width` beside the subject, at `font`: it gives up
 /// its own before the subject's room.
 fn fit_author(width: f32, author: f32, font: f32) -> f32 {
@@ -1411,6 +1453,21 @@ mod tests {
         assert_eq!(fit_author(100., 300., 10.), 90.);
         // Already narrower than its room, it keeps what it has.
         assert_eq!(fit_author(300., 60., 10.), 60.);
+    }
+
+    #[test]
+    fn secondary_columns_hide_when_narrow() {
+        // Font 10: commit_min = 140, date = 120, author_min = 60.
+        assert_eq!(fit_columns(0., 120., 200., 10.), (Some(200.), true));
+        assert_eq!(fit_columns(800., 120., 200., 10.), (Some(200.), true));
+        // 350 -> avail 230, commit_min 140 -> author clamped to 90 (fits alongside commit_min).
+        assert_eq!(fit_columns(350., 120., 200., 10.), (Some(90.), true));
+        // 330 -> avail 210, commit_min 140 -> author clamped to 70 (< AUTHOR_ROOM * 10 = 90).
+        assert_eq!(fit_columns(330., 120., 200., 10.), (Some(70.), true));
+        // 300 -> avail 180 < 140 + 60: author hides, date stays.
+        assert_eq!(fit_columns(300., 120., 200., 10.), (None, true));
+        // 250 < 140 + 120: both author and date hide.
+        assert_eq!(fit_columns(250., 120., 200., 10.), (None, false));
     }
 
     /// Enter opens the selected commit in the list's place, the arrows go
