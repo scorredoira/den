@@ -46,7 +46,12 @@ use crate::drag_drop::DropPlacement;
 pub const LAUNCH_FILE: &str = ".den/debug.json";
 
 const LAUNCH_TEMPLATE: &str = r#"{
-    "command": "sim -d --debugger-port ${port} ${file}"
+    "command": "den go --port ${port} ${file}",
+    "tests": {
+        "match": "^func (Test\\w*)\\(",
+        "run": "go test -v -run ^${test}$ ./...",
+        "debug": "den go --port ${port} test ${file} ${test}"
+    }
 }
 "#;
 

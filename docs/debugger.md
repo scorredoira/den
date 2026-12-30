@@ -6,10 +6,30 @@ the agent, so a program on a server is debugged like a local one.
 
 ## The launch file
 
-`.den/debug.json` in the workspace:
+`.den/debug.json` in the workspace (Go default, see [go.md](go.md)):
 
 ```json
-{ "command": "sim -d --debugger-port ${port} ${file}" }
+{
+    "command": "den go --port ${port} ${file}",
+    "tests": {
+        "match": "^func (Test\\w*)\\(",
+        "run": "go test -v -run ^${test}$ ./...",
+        "debug": "den go --port ${port} test ${file} ${test}"
+    }
+}
+```
+
+For `sim` projects:
+
+```json
+{
+    "command": "sim -d --debugger-port ${port} ${file}",
+    "tests": {
+        "match": "^export function (test\\w*)\\(",
+        "run": "sim test ${file} ${test} -x",
+        "debug": "sim -d --debugger-port ${port} test ${file} ${test} -x -c 1"
+    }
+}
 ```
 
 - `command`: a shell line run in the debugger's own terminal, a part of
@@ -318,4 +338,4 @@ asked for.
 | `output` | `text`, `file`, `line`, `error?`: true for what went wrong in the program (the error that ended it), in red |
 | `reveal` | `file`, `line`: a place the program asks to show. Den opens it in the editor. |
 
-Programs that implement it: sim (`sim -d`, see its `debugger.md`).
+Programs that implement it: Go (`den go`, see [go.md](go.md)), Chrome (`den chrome`, see [chrome.md](chrome.md)), and `sim` (`sim -d`, see its `debugger.md`).

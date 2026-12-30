@@ -59,6 +59,7 @@ fn main() -> Result<()> {
         // the agent isn't needed: join runs in the terminal, as its programs do
         Some("debug") if args.get(1).is_some_and(|arg| arg == "join") => join::run(&args[2..]),
         Some("chrome") => chrome::run(&args[1..]),
+        Some("go") => go::run(&args[1..]),
         Some("-s" | "--server") if cli::invoked_as_den() => cli::server(&args[1..]),
         Some("-n" | "--new-window") if cli::invoked_as_den() => cli::open_new(&args[1..]),
         Some("-t" | "--terminals") if cli::invoked_as_den() => cli::open_terminals(&args[1..]),

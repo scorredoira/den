@@ -336,7 +336,11 @@ impl Debugger {
                                 .size(px(12.))
                                 .text_color(theme.muted_foreground),
                         )
-                        .child(div().text_color(theme.foreground).child(format!("VM {vm}")))
+                        .child(div().text_color(theme.foreground).child(if stop.stop.label.is_empty() {
+                            format!("VM {vm}")
+                        } else {
+                            stop.stop.label.clone()
+                        }))
                         .child(
                             div()
                                 .text_color(theme.muted_foreground)

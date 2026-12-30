@@ -23,6 +23,7 @@ client = { path = "crates/client" }
 ui-term = { path = "crates/ui-term" }
 join = { path = "crates/join" }
 chrome = { path = "crates/chrome" }
+go = { path = "crates/go" }
 ignore = "0.4"
 notify = "7"
 smol = "2"

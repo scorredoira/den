@@ -42,6 +42,8 @@ pub struct Exception {
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 pub struct Stop {
     pub vm: u64,
+    #[serde(default)]
+    pub label: String,
     pub reason: String,
     #[serde(default)]
     pub file: String,

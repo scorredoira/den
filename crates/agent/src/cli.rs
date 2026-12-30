@@ -166,6 +166,8 @@ keyboard stays in the terminal unless --focus.
                       program on <port>. See docs/debugger.md.
   den chrome ...      the Chrome bridge: a page in Chrome debugged like a
                       program. See docs/chrome.md.
+  den go ...          the Go bridge (Delve): debugs Go packages, tests,
+                      binaries or PIDs. See docs/go.md.
 ";
 
 /// Links `den` to this binary (see `proto::link_den`).
