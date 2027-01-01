@@ -54,6 +54,8 @@ pub struct ChangesPanel {
     rows: Rc<[Row]>,
     /// What each row was when the list was last told (see `update_rows`).
     row_keys: Vec<SharedString>,
+    /// Cached unique file count across staged + unstaged.
+    count: usize,
 }
 
 /// A row of the list.
@@ -81,6 +83,7 @@ impl ChangesPanel {
             list: ListState::new(0, ListAlignment::Top, px(200.)),
             rows: Rc::new([]),
             row_keys: Vec::new(),
+            count: 0,
         }
     }
 
@@ -98,9 +101,7 @@ impl ChangesPanel {
 
     /// The files changed, staged or not: the count on the panel's icon.
     pub fn count(&self) -> usize {
-        let staged = self.status.staged.iter().map(|file| &file.path);
-        let unstaged = self.status.unstaged.iter().map(|file| &file.path);
-        staged.chain(unstaged).collect::<std::collections::HashSet<_>>().len()
+        self.count
     }
 
     /// Whether `file` (relative to the root) is deleted, as git last saw it:
@@ -138,7 +139,17 @@ impl ChangesPanel {
                 this.loading = false;
                 this.error = None;
                 match response {
-                    Ok(Response::GitStatus(status)) => this.status = status,
+                    Ok(Response::GitStatus(status)) => {
+                        this.count = status
+                            .staged
+                            .iter()
+                            .chain(&status.unstaged)
+                            .map(|file| file.path.as_str())
+                            .collect::<std::collections::HashSet<_>>()
+                            .len();
+                        this.status = status;
+                        this.update_rows();
+                    }
                     Ok(other) => this.error = Some(format!("Unexpected response: {other:?}").into()),
                     Err(err) => this.error = Some(format!("{err:#}").into()),
                 }
@@ -352,7 +363,6 @@ impl ChangesPanel {
 
 impl Render for ChangesPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.update_rows();
         let empty = (self.status.staged.is_empty() && self.status.unstaged.is_empty()).then_some("No changes");
         let theme = cx.theme();
         let empty = empty.filter(|_| !self.loading && self.error.is_none());

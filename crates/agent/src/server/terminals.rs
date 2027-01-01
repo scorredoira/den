@@ -303,11 +303,10 @@ pub(super) fn start(state: &Shared, term: TermId, group: String, cwd: PathBuf, (
                             _ => {}
                         }
                     }
-                    let data = buf[..n].to_vec();
                     let working = entry.note_output().then(|| entry.group.clone());
                     entry.broadcast(|| Event::TermOutput {
                         term,
-                        data: data.clone(),
+                        data: buf[..n].to_vec(),
                     });
                     if title_changed {
                         let title = entry.title.clone();

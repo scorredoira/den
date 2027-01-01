@@ -251,9 +251,10 @@ impl OutlinePanel {
             }),
             _ => None,
         };
-        if current != self.current
-            && let Some(ix) = current
-        {
+        if current == self.current {
+            return;
+        }
+        if let Some(ix) = current {
             self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
         }
         self.current = current;

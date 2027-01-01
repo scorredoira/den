@@ -4,6 +4,7 @@
 
 use std::{
     cell::Cell as StdCell,
+    collections::HashMap,
     ops::{Range, RangeInclusive},
     rc::Rc,
 };
@@ -104,13 +105,93 @@ struct Block {
     color: Hsla,
 }
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct RunCacheKey {
+    text: String,
+    bold: bool,
+    italic: bool,
+    color: [u32; 4],
+    underline: u8,
+    strikethrough: bool,
+}
+
+/// Per-run `ShapedLine` cache kept on `Terminal` across frames so CoreText
+/// only re-shapes runs whose text or style actually changed.
+#[derive(Default)]
+pub(crate) struct ShapeCache {
+    font: Option<Font>,
+    font_size: Pixels,
+    cell_width: Pixels,
+    generation: u64,
+    entries: HashMap<RunCacheKey, (u64, Rc<ShapedLine>)>,
+}
+
+impl ShapeCache {
+    fn begin_frame(&mut self, font: &Font, font_size: Pixels, cell_width: Pixels) -> u64 {
+        if self.font.as_ref() != Some(font) || self.font_size != font_size || self.cell_width != cell_width {
+            self.font = Some(font.clone());
+            self.font_size = font_size;
+            self.cell_width = cell_width;
+            self.entries.clear();
+        }
+        self.generation = self.generation.wrapping_add(1);
+        self.generation
+    }
+
+    fn shape(
+        &mut self,
+        run: TextRun_,
+        font_size: Pixels,
+        cell_width: Pixels,
+        window: &Window,
+    ) -> (usize, usize, Rc<ShapedLine>) {
+        let key = RunCacheKey {
+            text: run.text,
+            bold: run.run.font.weight == FontWeight::BOLD,
+            italic: run.run.font.style == FontStyle::Italic,
+            color: [
+                run.run.color.h.to_bits(),
+                run.run.color.s.to_bits(),
+                run.run.color.l.to_bits(),
+                run.run.color.a.to_bits(),
+            ],
+            underline: match &run.run.underline {
+                None => 0,
+                Some(u) if u.wavy => 2,
+                Some(_) => 1,
+            },
+            strikethrough: run.run.strikethrough.is_some(),
+        };
+        let generation = self.generation;
+        if let Some((last_used, shaped)) = self.entries.get_mut(&key) {
+            *last_used = generation;
+            return (run.line, run.col, shaped.clone());
+        }
+        let shaped = Rc::new(window.text_system().shape_line(
+            key.text.clone().into(),
+            font_size,
+            &[run.run],
+            Some(cell_width),
+        ));
+        self.entries.insert(key, (generation, shaped.clone()));
+        (run.line, run.col, shaped)
+    }
+
+    fn prune(&mut self) {
+        if self.entries.len() > 256 {
+            let generation = self.generation;
+            self.entries.retain(|_, (last_used, _)| generation.wrapping_sub(*last_used) <= 2);
+        }
+    }
+}
+
 pub struct Prepaint {
     size: GridSize,
     blocks: Vec<Block>,
     link_underlines: Vec<Bounds<Pixels>>,
     palette: Rc<Palette>,
     backgrounds: Vec<Background>,
-    lines: Vec<(usize, usize, ShapedLine)>,
+    lines: Vec<(usize, usize, Rc<ShapedLine>)>,
     cursor: Option<CursorLayout>,
     marked: Option<ShapedLine>,
 }
@@ -236,27 +317,26 @@ impl Element for TerminalElement {
 
             // Block characters are painted as rectangles that fill the cell,
             // with no gaps between rows.
-            if let Some(parts) = block_parts(cell.c) {
-                for (rect, alpha) in parts {
+            if let Some((parts, count)) = block_parts(cell.c) {
+                for (rect, alpha) in &parts[..count] {
                     blocks.push(Block {
                         line,
                         col,
-                        rect,
-                        color: fg.opacity(alpha),
+                        rect: *rect,
+                        color: fg.opacity(*alpha),
                     });
                 }
                 continue;
             }
 
-            let run = cell_run(cell, fg, &font);
-            let plain_space = cell.c == ' ' && run.underline.is_none() && run.strikethrough.is_none();
+            let plain_space = cell.c == ' ' && !cell.flags.intersects(Flags::ALL_UNDERLINES | Flags::STRIKEOUT);
             let appended = match runs.last_mut() {
                 Some(last)
                     if !wide
                         && !last.wide
                         && last.line == line
                         && last.col + last.cells == col
-                        && ((plain_space && !decorated(&last.run)) || same_style(&last.run, &run)) =>
+                        && ((plain_space && !decorated(&last.run)) || matches_run(&last.run, cell, fg, &font)) =>
                 {
                     last.text.push(cell.c);
                     last.run.len += cell.c.len_utf8();
@@ -274,7 +354,7 @@ impl Element for TerminalElement {
                     col,
                     text: cell.c.to_string(),
                     cells: width,
-                    run,
+                    run: cell_run(cell, fg, &font),
                     wide,
                 });
             }
@@ -287,18 +367,14 @@ impl Element for TerminalElement {
             }
         }
 
+        let mut shape_cache = terminal.shape_cache.borrow_mut();
+        shape_cache.begin_frame(&font, font_size, cell_width);
         let lines = runs
             .into_iter()
-            .map(|run| {
-                let shaped = window.text_system().shape_line(
-                    run.text.into(),
-                    font_size,
-                    &[run.run],
-                    Some(cell_width),
-                );
-                (run.line, run.col, shaped)
-            })
+            .map(|run| shape_cache.shape(run, font_size, cell_width, window))
             .collect();
+        shape_cache.prune();
+        drop(shape_cache);
 
         let cursor_visible = content.cursor.shape != CursorShape::Hidden
             && term.mode().contains(TermMode::SHOW_CURSOR);
@@ -495,21 +571,30 @@ impl Element for TerminalElement {
     }
 }
 
+type BlockPart = ([f32; 4], f32);
+
 /// Parts of the cell covered by a block character (U+2580–U+259F), with their
-/// opacity; `None` if it isn't one of them.
-fn block_parts(c: char) -> Option<Vec<([f32; 4], f32)>> {
-    let full = |rect: [f32; 4]| Some(vec![(rect, 1.)]);
+/// opacity; `None` if it isn't one of them. Fixed array avoids per-cell heap
+/// allocations on every frame.
+fn block_parts(c: char) -> Option<([BlockPart; 4], usize)> {
+    let one = |rect: [f32; 4], alpha: f32| {
+        let mut out = [([0.; 4], 0.); 4];
+        out[0] = (rect, alpha);
+        Some((out, 1))
+    };
+    let full = |rect: [f32; 4]| one(rect, 1.);
     let eighth = |n: u32| n as f32 / 8.;
     let quadrants = |mask: u8| {
         let quads = [[0., 0., 0.5, 0.5], [0.5, 0., 1., 0.5], [0., 0.5, 0.5, 1.], [0.5, 0.5, 1., 1.]];
-        Some(
-            quads
-                .into_iter()
-                .enumerate()
-                .filter(|(ix, _)| mask & (1 << ix) != 0)
-                .map(|(_, rect)| (rect, 1.))
-                .collect(),
-        )
+        let mut out = [([0.; 4], 0.); 4];
+        let mut n = 0;
+        for (ix, rect) in quads.into_iter().enumerate() {
+            if mask & (1 << ix) != 0 {
+                out[n] = (rect, 1.);
+                n += 1;
+            }
+        }
+        Some((out, n))
     };
     let code = c as u32;
     match code {
@@ -518,7 +603,7 @@ fn block_parts(c: char) -> Option<Vec<([f32; 4], f32)>> {
         0x2588 => full([0., 0., 1., 1.]),
         0x2589..=0x258F => full([0., 0., eighth(8 - (code - 0x2588)), 1.]),
         0x2590 => full([0.5, 0., 1., 1.]),
-        0x2591..=0x2593 => Some(vec![([0., 0., 1., 1.], (code - 0x2590) as f32 * 0.25)]),
+        0x2591..=0x2593 => one([0., 0., 1., 1.], (code - 0x2590) as f32 * 0.25),
         0x2594 => full([0., 0., 1., eighth(1)]),
         0x2595 => full([eighth(7), 0., 1., 1.]),
         // Quadrants: bit 0 top left, 1 top right, 2 bottom left, 3 bottom right.
@@ -596,8 +681,33 @@ fn decorated(run: &TextRun) -> bool {
     run.underline.is_some() || run.strikethrough.is_some()
 }
 
-fn same_style(a: &TextRun, b: &TextRun) -> bool {
-    a.font == b.font && a.color == b.color && a.underline == b.underline && a.strikethrough == b.strikethrough
+/// Compares a cell's style against an existing `TextRun` without cloning `Font`.
+fn matches_run(run: &TextRun, cell: &Cell, color: Hsla, base_font: &Font) -> bool {
+    if run.color != color {
+        return false;
+    }
+    let weight = if cell.flags.contains(Flags::BOLD) {
+        FontWeight::BOLD
+    } else {
+        base_font.weight
+    };
+    let style = if cell.flags.contains(Flags::ITALIC) {
+        FontStyle::Italic
+    } else {
+        FontStyle::Normal
+    };
+    if run.font.weight != weight || run.font.style != style {
+        return false;
+    }
+    let underlined = cell.flags.intersects(Flags::ALL_UNDERLINES);
+    let undercurl = cell.flags.contains(Flags::UNDERCURL);
+    match &run.underline {
+        Some(u) if underlined && u.wavy == undercurl => {}
+        None if !underlined => {}
+        _ => return false,
+    }
+    let strikeout = cell.flags.contains(Flags::STRIKEOUT);
+    run.strikethrough.is_some() == strikeout
 }
 
 /// Receives the text the user types, including what the system composes

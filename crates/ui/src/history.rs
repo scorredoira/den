@@ -118,6 +118,7 @@ pub struct HistoryView {
     /// isn't added to another's (another search, or the same with other
     /// commits), even if it happens to have as many.
     listing: u64,
+    rev_generation: u64,
     reading: Option<Task<()>>,
     scroll: UniformListScrollHandle,
     focus_handle: FocusHandle,
@@ -173,6 +174,7 @@ impl HistoryView {
             commit_events,
             refresh: None,
             listing: 0,
+            rev_generation: 0,
             reading: None,
             scroll: UniformListScrollHandle::new(),
             focus_handle: cx.focus_handle(),
@@ -235,6 +237,7 @@ impl HistoryView {
         let Some(series) = self.series.take() else {
             return false;
         };
+        self.rev_generation = self.rev_generation.wrapping_add(1);
         self.commit = series.view;
         self.commit_events = series.events;
         self.several = Some(series.count);
@@ -285,6 +288,8 @@ impl HistoryView {
         }
         self.file = file;
         self.commits.clear();
+        self.reading = None;
+        self.rev_generation = self.rev_generation.wrapping_add(1);
         self.selected = None;
         self.shown = None;
         self.outside = None;
@@ -403,13 +408,18 @@ impl HistoryView {
         cx.spawn(async move |this, cx| {
             let result = read_graph(&client, path, op).await;
             this.update(cx, |this, cx| {
-                if let Ok(Response::Graph(commits)) = result
-                    && this.listing == listing
-                    && this.commits.len() == skip
-                {
-                    this.more = commits.len() == PAGE;
-                    this.commits.extend(commits);
-                    this.graph = Rc::new(graph(&this.commits, this.linked(cx)));
+                if this.listing == listing && this.commits.len() == skip {
+                    match result {
+                        Ok(Response::Graph(commits)) => {
+                            this.more = commits.len() == PAGE;
+                            this.commits.extend(commits);
+                            this.graph = Rc::new(graph(&this.commits, this.linked(cx)));
+                        }
+                        _ => {
+                            // Keep pagination available after a transient error.
+                            this.more = true;
+                        }
+                    }
                 }
                 cx.notify();
             })
@@ -462,6 +472,8 @@ impl HistoryView {
     pub fn open_commits(&mut self, count: usize, notes: String, show: String, cx: &mut Context<Self>) -> Task<Result<String, String>> {
         // What a selection was reading would show over them.
         self.reading = None;
+        self.rev_generation = self.rev_generation.wrapping_add(1);
+        let rev_gen = self.rev_generation;
         self.series = None;
         self.several = Some(count);
         self.shown = None;
@@ -471,7 +483,7 @@ impl HistoryView {
         cx.spawn(async move |this, cx| {
             let (prepared, unused) = prepare.await;
             this.update(cx, |this, cx| {
-                if this.several.is_some() {
+                if this.several.is_some() && this.rev_generation == rev_gen {
                     this.commit.update(cx, |view, cx| view.set(prepared, cx));
                     cx.notify();
                 }
@@ -499,6 +511,8 @@ impl HistoryView {
         if self.file.is_some() {
             self.show_file(None, cx);
         }
+        self.rev_generation = self.rev_generation.wrapping_add(1);
+        let rev_gen = self.rev_generation;
         let path = self.root.clone();
         cx.spawn(async move |this, cx| {
             let text = match client.request(Request::Git { path, op: GitOp::Show { commit: rev.clone() } }).await {
@@ -509,17 +523,23 @@ impl HistoryView {
             let commit = shown_commit(&text).ok_or_else(|| format!("{rev}: not a commit"))?;
             let (hash, short) = (commit.hash.clone(), commit.short.clone());
             let closed = |_| "the history closed".to_string();
-            let prepare = this
+            let Some(prepare) = this
                 .update(cx, |this, cx| {
+                    if this.rev_generation != rev_gen {
+                        return None;
+                    }
                     this.open_outside(commit, Arc::new(text.clone()), cx);
-                    commit_view::prepare(text, None, cx)
+                    Some(commit_view::prepare(text, None, cx))
                 })
-                .map_err(closed)?;
+                .map_err(closed)?
+            else {
+                return Ok(());
+            };
             let prepared = prepare.await;
             let changed = file.as_ref().is_none_or(|file| prepared.files().iter().any(|changed| changed.path.as_ref() == file));
             this.update(cx, |this, cx| {
                 // Another one asked since, or back to the several already.
-                if this.selected.as_ref() != Some(&hash) || this.several.is_some() {
+                if this.rev_generation != rev_gen || this.selected.as_ref() != Some(&hash) || this.several.is_some() {
                     return;
                 }
                 this.shown = Some(hash);

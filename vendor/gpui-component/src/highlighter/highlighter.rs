@@ -44,6 +44,10 @@ pub(crate) const INJECTION_PARSE_TIMEOUT: Duration = Duration::from_millis(20);
 pub struct SyntaxHighlighter {
     language: SharedString,
     query: Option<Arc<Query>>, // (den) shared: `compiled`
+    /// Pre-interned capture names of `query`, avoiding per-token `String` allocations.
+    capture_names: Vec<SharedString>,
+    /// Reusable Tree-sitter query cursor for `match_styles`.
+    query_cursor: Mutex<QueryCursor>,
     /// The full injections query. This is used to build injection layers during parsing.
     injections_query: Option<Arc<Query>>,
 
@@ -153,12 +157,15 @@ impl<'a> tree_sitter::TextProvider<&'a [u8]> for TextProvider<'a> {
 
     fn text(&mut self, node: tree_sitter::Node) -> Self::I {
         let range = node.byte_range();
-        let cursor = self.0.chunk_cursor_at(range.start);
+        let len = self.0.len();
+        let start = range.start.min(len);
+        let end = range.end.min(len).max(start);
+        let cursor = self.0.chunk_cursor_at(start);
 
         ByteChunks {
             cursor,
-            node_start: range.start,
-            node_end: range.end,
+            node_start: start,
+            node_end: end,
             at_first: true,
         }
     }
@@ -509,6 +516,8 @@ impl SyntaxHighlighter {
         Self {
             language,
             query: None,
+            capture_names: Vec::new(),
+            query_cursor: Mutex::new(QueryCursor::new()),
             injections_query: None,
             locals_pattern_index: 0,
             highlights_pattern_index: 0,
@@ -599,9 +608,17 @@ impl SyntaxHighlighter {
 
         // let highlight_indices = vec![None; query.capture_names().len()];
 
+        let capture_names = query
+            .capture_names()
+            .iter()
+            .map(|name| SharedString::from(name.to_string()))
+            .collect();
+
         Ok(Self {
             language: config.name.clone(),
             query: Some(query),
+            capture_names,
+            query_cursor: Mutex::new(QueryCursor::new()),
             injections_query,
 
             locals_pattern_index,
@@ -765,13 +782,17 @@ impl SyntaxHighlighter {
         let full_edit;
         let edits = if edits.is_empty() {
             self.edit_injection_layers(None);
+            let old_end_byte = self.text.len();
+            let old_end = self.text.offset_to_point(old_end_byte);
+            let new_end_byte = text.len();
+            let new_end = text.offset_to_point(new_end_byte);
             full_edit = [InputEdit {
                 start_byte: 0,
-                old_end_byte: 0,
-                new_end_byte: text.len(),
+                old_end_byte,
+                new_end_byte,
                 start_position: Point::new(0, 0),
-                old_end_position: Point::new(0, 0),
-                new_end_position: Point::new(0, 0),
+                old_end_position: Point::new(old_end.row, old_end.column),
+                new_end_position: Point::new(new_end.row, new_end.column),
             }];
             &full_edit[..]
         } else {
@@ -906,15 +927,31 @@ impl SyntaxHighlighter {
             }
 
             let grammar = LanguageRegistry::singleton().grammar(language_name).ok()?;
-            let query = match Query::new(&grammar, &config.highlights) {
-                Ok(query) => Arc::new(query),
-                Err(error) => {
-                    tracing::error!(
-                        "failed to build injection query for {:?}: {:?}",
-                        config.name,
-                        error
-                    );
-                    return None;
+            // Reuse a process-wide compiled highlights query cache so injected
+            // languages (e.g. Rust/TS inside Markdown) don't recompile per editor.
+            static INJECTION_QUERIES: std::sync::LazyLock<
+                std::sync::Mutex<HashMap<SharedString, Arc<Query>>>,
+            > = std::sync::LazyLock::new(Default::default);
+            let query = if let Some(cached) = INJECTION_QUERIES.lock().unwrap().get(&config.name) {
+                cached.clone()
+            } else {
+                match Query::new(&grammar, &config.highlights) {
+                    Ok(query) => {
+                        let query = Arc::new(query);
+                        INJECTION_QUERIES
+                            .lock()
+                            .unwrap()
+                            .insert(config.name.clone(), query.clone());
+                        query
+                    }
+                    Err(error) => {
+                        tracing::error!(
+                            "failed to build injection query for {:?}: {:?}",
+                            config.name,
+                            error
+                        );
+                        return None;
+                    }
                 }
             };
             query_cache.insert(config.name.clone(), query.clone());
@@ -1183,23 +1220,36 @@ impl SyntaxHighlighter {
         })
     }
 
+    /// Apply a tree that was parsed on a background thread after the caller
+    /// already verified in O(1) that the document generation still matches.
+    pub(crate) fn apply_background_tree_verified(
+        &mut self,
+        tree: Tree,
+        injections: ComputedInjections,
+    ) {
+        self.tree = Some(tree);
+        self.set_injections(injections);
+    }
+
     /// Apply a tree that was parsed on a background thread.
     ///
     /// `injection_layers` must also be pre-computed in the background via
     /// [`compute_injection_layers`] to avoid blocking the main thread.
+    #[allow(dead_code)]
     pub(crate) fn apply_background_tree(
         &mut self,
         tree: Tree,
         text: &Rope,
         injections: ComputedInjections,
-    ) {
+    ) -> bool {
         // Only apply if the text still matches what was parsed.
         if !self.text.eq(text) {
-            return;
+            return false;
         }
 
         self.tree = Some(tree);
         self.set_injections(injections);
+        true
     }
 
     fn set_injections(&mut self, injections: ComputedInjections) {
@@ -1308,6 +1358,7 @@ impl SyntaxHighlighter {
 
         let root_node = tree.root_node();
         let source = &self.text;
+        let mut query_cursor = lock(&self.query_cursor);
 
         // Query pre-parsed injection layers.
         let mut last_layer_start = 0;
@@ -1326,8 +1377,6 @@ impl SyntaxHighlighter {
             }
 
             let query = &layer.highlight_query;
-
-            let mut query_cursor = QueryCursor::new();
             query_cursor.set_byte_range(range.clone());
 
             let mut matches =
@@ -1360,7 +1409,6 @@ impl SyntaxHighlighter {
             }
         }
 
-        let mut query_cursor = QueryCursor::new();
         query_cursor.set_byte_range(range);
 
         let mut matches = query_cursor.matches(query, root_node, TextProvider(source));
@@ -1369,7 +1417,7 @@ impl SyntaxHighlighter {
             for cap in query_match.captures {
                 let node = cap.node;
 
-                let Some(highlight_name) = query.capture_names().get(cap.index as usize) else {
+                let Some(highlight_name) = self.capture_names.get(cap.index as usize) else {
                     continue;
                 };
                 // (den) The locals query precedes the highlights, so its captures
@@ -1380,13 +1428,13 @@ impl SyntaxHighlighter {
                 }
 
                 let node_range: Range<usize> = node.start_byte()..node.end_byte();
-                let highlight_name = if *highlight_name == "punctuation.bracket"
+                let highlight_name = if highlight_name.as_ref() == "punctuation.bracket"
                     && is_bracket(node.kind())
                 {
                     // (den) Colored by nesting depth, like VS Code.
                     SharedString::from(BRACKET_LEVELS[bracket_depth(node) % BRACKET_LEVELS.len()])
                 } else {
-                    SharedString::from(highlight_name.to_string())
+                    highlight_name.clone()
                 };
 
                 // Merge near range and same highlight name
@@ -1699,18 +1747,39 @@ fn bracket_depth(node: Node) -> usize {
     let (start, end) = (node.start_byte(), node.end_byte());
     let encloses = |ancestor: Node| {
         let count = ancestor.child_count();
-        let children: Vec<Node> = if count <= 8 {
-            (0..count).filter_map(|i| ancestor.child(i as _)).collect()
-        } else {
-            [ancestor.child(0), ancestor.child((count - 1) as _)].into_iter().flatten().collect()
+        let mut opens = false;
+        let mut closes = false;
+        let mut check = |c: Node| -> bool {
+            let kind = c.kind();
+            if !opens && matches!(kind, "(" | "[" | "{") && c.end_byte() <= start {
+                opens = true;
+            }
+            if !closes && matches!(kind, ")" | "]" | "}") && c.start_byte() >= end {
+                closes = true;
+            }
+            opens && closes
         };
-        let opens = children
-            .iter()
-            .any(|c| matches!(c.kind(), "(" | "[" | "{") && c.end_byte() <= start);
-        let closes = children
-            .iter()
-            .any(|c| matches!(c.kind(), ")" | "]" | "}") && c.start_byte() >= end);
-        opens && closes
+        if count <= 8 {
+            for i in 0..count {
+                if let Some(c) = ancestor.child(i as _)
+                    && check(c)
+                {
+                    return true;
+                }
+            }
+        } else {
+            if let Some(c) = ancestor.child(0)
+                && check(c)
+            {
+                return true;
+            }
+            if let Some(c) = ancestor.child((count - 1) as _)
+                && check(c)
+            {
+                return true;
+            }
+        }
+        false
     };
     let mut depth = 0;
     let mut ancestor = node.parent().and_then(|parent| parent.parent());

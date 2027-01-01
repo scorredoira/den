@@ -347,7 +347,6 @@ impl SearchPanel {
         cx.spawn(async move |this, cx| {
             let response = client.request(request).await;
             this.update(cx, |this, cx| {
-                this.schedule(Duration::ZERO, cx);
                 let skipped = match skipped {
                     0 => String::new(),
                     n => format!("; {n} with unsaved changes left out"),
@@ -355,7 +354,8 @@ impl SearchPanel {
                 match response {
                     Ok(Response::Replaced { files, replacements }) => {
                         this.replaced =
-                            Some(format!("Replaced {replacements} in {}{skipped}", count(files, "file")).into())
+                            Some(format!("Replaced {replacements} in {}{skipped}", count(files, "file")).into());
+                        this.schedule(Duration::ZERO, cx);
                     }
                     Ok(other) => this.error = Some(format!("Unexpected response: {other:?}").into()),
                     Err(err) => this.error = Some(format!("{err:#}").into()),

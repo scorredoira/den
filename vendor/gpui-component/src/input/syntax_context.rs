@@ -112,60 +112,71 @@ impl SyntaxContextProvider for TreeSitterSyntaxContext {
         let Some((_, Some(tree))) = cached.as_ref() else {
             return gpui_base::input::SyntaxContext::Code;
         };
-        let mut node = tree.root_node().descendant_for_byte_range(offset, offset);
-        // At the very end the range may match nothing; try the last byte.
-        if node.is_none() && offset > 0 {
-            node = tree
-                .root_node()
-                .descendant_for_byte_range(offset - 1, offset - 1);
-        }
-        let mut current = node;
-        while let Some(n) = current {
-            if n.is_named() {
-                if let Some(context) = Self::classify(n.kind()) {
-                    // String delimiters delimit the scope: inserting at its start
-                    // is outside, while inserting before its end is inside.
-                    if context == gpui_base::input::SyntaxContext::String
-                        && offset == n.start_byte()
-                        && matches!(
-                            n.kind(),
-                            "string"
-                                | "string_literal"
-                                | "raw_string_literal"
-                                | "template_string"
-                                | "string_start"
-                        )
-                    {
-                        return gpui_base::input::SyntaxContext::Code;
-                    }
-                    return context;
-                }
-            }
-            current = n.parent();
-        }
-        // A zero-width query at a line comment's end may select the enclosing
-        // node. Insertion there still extends the comment, unlike insertion
-        // after a block comment's closing delimiter.
-        if offset > 0 && !matches!(text.byte(offset - 1), b'\n' | b'\r') {
-            let mut previous = tree
-                .root_node()
-                .descendant_for_byte_range(offset - 1, offset);
-            while let Some(node) = previous {
-                if node.end_byte() == offset
-                    && Self::classify(node.kind()) == Some(gpui_base::input::SyntaxContext::Comment)
-                {
-                    if node.kind() == "line_comment"
-                        || (node.kind() == "comment"
-                            && Self::starts_line_comment(text, node.start_byte()))
-                    {
-                        return gpui_base::input::SyntaxContext::Comment;
-                    }
-                }
-                previous = node.parent();
-            }
-        }
-        gpui_base::input::SyntaxContext::Code
+        classify_tree(tree, text, offset)
     }
+}
+
+#[cfg(feature = "tree-sitter")]
+pub(crate) fn classify_tree(
+    tree: &tree_sitter::Tree,
+    text: &Rope,
+    offset: usize,
+) -> gpui_base::input::SyntaxContext {
+    let offset = offset.min(text.len());
+    let mut node = tree.root_node().descendant_for_byte_range(offset, offset);
+    // At the very end the range may match nothing; try the last byte.
+    if node.is_none() && offset > 0 {
+        node = tree
+            .root_node()
+            .descendant_for_byte_range(offset - 1, offset - 1);
+    }
+    let mut current = node;
+    while let Some(n) = current {
+        if n.is_named() {
+            if let Some(context) = TreeSitterSyntaxContext::classify(n.kind()) {
+                // String delimiters delimit the scope: inserting at its start
+                // is outside, while inserting before its end is inside.
+                if context == gpui_base::input::SyntaxContext::String
+                    && offset == n.start_byte()
+                    && matches!(
+                        n.kind(),
+                        "string"
+                            | "string_literal"
+                            | "raw_string_literal"
+                            | "template_string"
+                            | "string_start"
+                    )
+                {
+                    return gpui_base::input::SyntaxContext::Code;
+                }
+                return context;
+            }
+        }
+        current = n.parent();
+    }
+    // A zero-width query at a line comment's end may select the enclosing
+    // node. Insertion there still extends the comment, unlike insertion
+    // after a block comment's closing delimiter.
+    if offset > 0 && !matches!(text.byte(offset - 1), b'\n' | b'\r') {
+        let mut previous = tree
+            .root_node()
+            .descendant_for_byte_range(offset - 1, offset);
+        while let Some(node) = previous {
+            if node.end_byte() == offset
+                && TreeSitterSyntaxContext::classify(node.kind())
+                    == Some(gpui_base::input::SyntaxContext::Comment)
+            {
+                if node.kind() == "line_comment"
+                    || (node.kind() == "comment"
+                        && TreeSitterSyntaxContext::starts_line_comment(text, node.start_byte()))
+                {
+                    return gpui_base::input::SyntaxContext::Comment;
+                }
+            }
+            previous = node.parent();
+        }
+    }
+    gpui_base::input::SyntaxContext::Code
 }
 
 #[cfg(all(test, feature = "tree-sitter"))]

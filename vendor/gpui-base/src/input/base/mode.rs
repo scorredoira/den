@@ -127,7 +127,18 @@ impl LayoutMode {
         offset: usize,
     ) -> crate::input::SyntaxContext {
         match self {
-            Self::CodeEditor { language, .. } => language.context_at(text, offset),
+            Self::CodeEditor {
+                language,
+                highlighter,
+                ..
+            } => {
+                if let Some(highlighter) = highlighter.borrow().as_ref()
+                    && let Some(context) = highlighter.syntax_context_at(text, offset)
+                {
+                    return context;
+                }
+                language.context_at(text, offset)
+            }
             _ => crate::input::SyntaxContext::Code,
         }
     }

@@ -640,6 +640,9 @@ impl Workspace {
                     if let Some(image) = &tab.image {
                         cx.drop_image(image.clone(), None);
                     }
+                    if let Some(image) = tab.stand_in.as_ref().and_then(|stand_in| stand_in.image.as_ref()) {
+                        cx.drop_image(image.clone(), None);
+                    }
                 }
             }),
             cx.subscribe_in(
@@ -946,20 +949,71 @@ impl Workspace {
         session
     }
 
+    /// Checks whether `saved` already matches the current session without
+    /// cloning tab paths or `den doc` contents.
+    fn session_matches(&self, saved: &Session, cx: &App) -> bool {
+        if saved.split != self.editor_split || saved.shows.as_ref() != Some(&self.saved_panels()) {
+            return false;
+        }
+        let mut active = None;
+        let mut saved_iter = saved.tabs.iter();
+        for (ix, tab) in self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(_, tab)| tab.diff.is_none() && !tab.has_no_file() && (!tab.doc || tab.page.is_some() || tab.kept))
+        {
+            let Some(saved_tab) = saved_iter.next() else {
+                return false;
+            };
+            if self.active == Some(ix) {
+                active = Some(saved.tabs.len() - saved_iter.len() - 1);
+            }
+            if saved_tab.group != tab.group {
+                return false;
+            }
+            if let Some(page) = &tab.page {
+                if saved_tab.path != page.saved_path() || saved_tab.line != 0 || saved_tab.column != 0 || saved_tab.doc.is_some() {
+                    return false;
+                }
+                continue;
+            }
+            if tab.kept {
+                if saved_tab.path != tab.path
+                    || saved_tab.line != 0
+                    || saved_tab.column != 0
+                    || saved_tab.doc.as_deref() != Some(tab.saved.as_str())
+                {
+                    return false;
+                }
+                continue;
+            }
+            let cursor = tab.goto.unwrap_or_else(|| tab.editor.read(cx).cursor_position());
+            if saved_tab.path != tab.path
+                || saved_tab.line != cursor.line
+                || saved_tab.column != cursor.character
+                || saved_tab.doc.is_some()
+            {
+                return false;
+            }
+        }
+        saved_iter.next().is_none() && saved.active == active
+    }
+
     /// Saves what's open if it changed. Opening, closing or switching tabs is
     /// saved right away; cursor moves, with the next save.
     fn remember(&mut self, cx: &mut Context<Self>) {
         if !self.restored {
             return;
         }
-        let session = self.session(cx);
-        // Most notifications change nothing that's kept: they cost the
-        // comparison only.
+        // Most notifications change nothing that's kept: compare in place
+        // without cloning paths or `den doc` strings.
         let default = Session::default();
         let saved = Config::get(cx).sessions.get(&self.session_key).unwrap_or(&default);
-        if *saved == session {
+        if self.session_matches(saved, cx) {
             return;
         }
+        let session = self.session(cx);
         let moved_only = saved.active == session.active
             && saved.split == session.split
             && saved.tabs.iter().map(|tab| (&tab.path, tab.group)).eq(session.tabs.iter().map(|tab| (&tab.path, tab.group)));
@@ -1192,6 +1246,13 @@ impl Workspace {
     /// relative path from the task's folder or from `dir`.
     fn link_in(&self, line: &str, column: usize, dir: &Path) -> Option<(ui_term::links::Link, std::ops::Range<usize>)> {
         [&self.root, dir].into_iter().find_map(|from| ui_term::links::link_at(line, column, Some(from), self.local))
+    }
+
+    /// Context needed to resolve a link for `editor`'s tab off the UI thread.
+    pub(crate) fn link_context(&self, editor: &Entity<EditorState>) -> Option<(PathBuf, PathBuf, bool)> {
+        let tab = self.tabs.iter().find(|tab| &tab.editor == editor)?;
+        let dir = tab.path.parent().unwrap_or(&self.root).to_path_buf();
+        Some((self.root.clone(), dir, self.local))
     }
 
     /// `link_in` for the text of `editor`'s tab, from its file's folder.

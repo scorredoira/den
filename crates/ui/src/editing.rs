@@ -69,21 +69,43 @@ fn is_whole_word(text: &str, range: &Range<usize>) -> bool {
         && (range.end == bytes.len() || !is_word(bytes[range.end]))
 }
 
-/// Where `needle` appears in `text`, in order.
-fn find_all(text: &str, needle: &str, case_insensitive: bool, whole_word: bool) -> Vec<Range<usize>> {
-    let (hay, needle) = (text.as_bytes(), needle.as_bytes());
-    if needle.is_empty() || needle.len() > hay.len() {
+/// Where `needle` appears in `text`, in order (stopping once `limit` matches
+/// are collected, if given).
+fn find_all_limited(text: &str, needle: &str, case_insensitive: bool, whole_word: bool, limit: Option<usize>) -> Vec<Range<usize>> {
+    if needle.is_empty() || needle.len() > text.len() {
         return Vec::new();
     }
     let mut found = Vec::new();
-    let mut at = 0;
-    while at + needle.len() <= hay.len() {
-        let candidate = &hay[at..at + needle.len()];
-        let equal = if case_insensitive { candidate.eq_ignore_ascii_case(needle) } else { candidate == needle };
-        if equal && text.is_char_boundary(at) && text.is_char_boundary(at + needle.len()) {
+    if !case_insensitive {
+        let mut search_from = 0;
+        while let Some(rel) = text[search_from..].find(needle) {
+            let at = search_from + rel;
             let range = at..at + needle.len();
             if !whole_word || is_whole_word(text, &range) {
                 found.push(range);
+                if limit.is_some_and(|max| found.len() >= max) {
+                    break;
+                }
+                search_from = at + needle.len();
+            } else {
+                search_from = at + text[at..].chars().next().map_or(1, char::len_utf8);
+            }
+        }
+        return found;
+    }
+    let (hay, needle) = (text.as_bytes(), needle.as_bytes());
+    let mut at = 0;
+    while at + needle.len() <= hay.len() {
+        if hay[at..at + needle.len()].eq_ignore_ascii_case(needle)
+            && text.is_char_boundary(at)
+            && text.is_char_boundary(at + needle.len())
+        {
+            let range = at..at + needle.len();
+            if !whole_word || is_whole_word(text, &range) {
+                found.push(range);
+                if limit.is_some_and(|max| found.len() >= max) {
+                    break;
+                }
                 at += needle.len();
                 continue;
             }
@@ -91,6 +113,11 @@ fn find_all(text: &str, needle: &str, case_insensitive: bool, whole_word: bool) 
         at += 1;
     }
     found
+}
+
+/// Where `needle` appears in `text`, in order.
+fn find_all(text: &str, needle: &str, case_insensitive: bool, whole_word: bool) -> Vec<Range<usize>> {
+    find_all_limited(text, needle, case_insensitive, whole_word, None)
 }
 
 fn range_of((anchor, cursor): Selection) -> Range<usize> {
@@ -202,7 +229,7 @@ pub fn move_lines(text: &str, selections: &[Selection], up: bool) -> Option<Edit
             .iter()
             .find(|(start, end, _)| (*start..=*end).contains(&near))
             .map_or(0, |(_, _, shift)| *shift);
-        (offset as isize + shift) as usize
+        ((offset as isize + shift).max(0) as usize).min(text.len())
     };
     let selections = selections
         .iter()
@@ -264,7 +291,7 @@ pub fn occurrences(text: &str, selections: &[Selection]) -> Vec<Range<usize>> {
     let Some(word) = word else {
         return Vec::new();
     };
-    let found = find_all(text, &text[word], false, true);
+    let found = find_all_limited(text, &text[word], false, true, Some(MAX + 1));
     if found.len() < 2 || found.len() > MAX {
         return Vec::new();
     }

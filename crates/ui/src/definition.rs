@@ -76,9 +76,54 @@ impl DefinitionProvider for Definitions {
     }
 
     /// Only what's known at once: asking the server as the pointer moves
-    /// would send it the whole file at every word.
+    /// would send it the whole file at every word. Filesystem `stat(2)` runs
+    /// off the UI thread so slow mounts never stall pointer moves.
     fn hover_definitions(&self, text: &Rope, offset: usize, _: &mut Window, cx: &mut App) -> Task<Result<Vec<LocationLink>>> {
-        Task::ready(Ok(self.link(text, offset, cx).into_iter().collect()))
+        let Some((workspace, editor)) = self.workspace.upgrade().zip(self.editor.upgrade()) else {
+            return Task::ready(Ok(Vec::new()));
+        };
+        let Some((root, dir, local)) = workspace.read(cx).link_context(&editor) else {
+            return Task::ready(Ok(Vec::new()));
+        };
+        let at = text.offset_to_position(offset);
+        let line = text.slice_line(at.line as usize).to_string();
+        cx.background_spawn(async move {
+            let found = [&root, &dir]
+                .into_iter()
+                .find_map(|from| ui_term::links::link_at(&line, at.character as usize, Some(from), local));
+            let Some((link, chars)) = found else {
+                return Ok(Vec::new());
+            };
+            if let Link::Path { line: number, .. } = &link
+                && !local
+            {
+                let word: String = line.chars().skip(chars.start).take(chars.len()).collect();
+                if number.is_none() && !word.contains('/') {
+                    return Ok(Vec::new());
+                }
+            }
+            let origin = Range::new(Position::new(at.line, chars.start as u32), Position::new(at.line, chars.end as u32));
+            let (target_uri, target) = match link {
+                Link::Url(url) => match url.parse() {
+                    Ok(uri) => (uri, Position::default()),
+                    Err(_) => return Ok(Vec::new()),
+                },
+                Link::Path { path, line, column, .. } => match file_uri(&path) {
+                    Some(uri) => (
+                        uri,
+                        Position::new(line.unwrap_or(1).saturating_sub(1), column.unwrap_or(1).saturating_sub(1)),
+                    ),
+                    None => return Ok(Vec::new()),
+                },
+            };
+            let target = Range::new(target, target);
+            Ok(vec![LocationLink {
+                origin_selection_range: Some(origin),
+                target_uri,
+                target_range: target,
+                target_selection_range: target,
+            }])
+        })
     }
 }
 

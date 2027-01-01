@@ -3,6 +3,7 @@
 //! kept it; the text is never written to disk, nor remembered with what's
 //! open, nor sent to a language server.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -21,8 +22,8 @@ pub(super) struct External {
     id: u64,
     events: smol::channel::Sender<EditEvent>,
     last_edit: Instant,
-    /// The text handed over on saving, waiting for the program's answer.
-    pending: Option<String>,
+    /// Texts handed over on saving, waiting for the program's answer in order.
+    pending: VecDeque<String>,
 }
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
@@ -48,7 +49,7 @@ impl Workspace {
         self.edits.insert(id, receiver);
         let path = PathBuf::from(format!("{EDIT_PATH}/{id}/{title}"));
         let mut tab = self.new_tab_with(path, false, "text", window, cx);
-        tab.external = Some(External { id, events, last_edit: Instant::now(), pending: None });
+        tab.external = Some(External { id, events, last_edit: Instant::now(), pending: VecDeque::new() });
         tab.content = Content::Ready;
         tab.saved = text.clone();
         tab.editor.update(cx, |state, cx| state.set_value(text, window, cx));
@@ -77,7 +78,7 @@ impl Workspace {
         let tab = self.edit_tab(id).ok_or_else(|| format!("no edit {id}"))?;
         let tab = &mut self.tabs[tab];
         let external = tab.external.as_mut().expect("an edit's tab");
-        let Some(text) = external.pending.take() else {
+        let Some(text) = external.pending.pop_front() else {
             return Err("nothing was being saved".into());
         };
         match error {
@@ -110,7 +111,7 @@ impl Workspace {
         if external.events.try_send(EditEvent::Saved(text.clone())).is_err() {
             self.message = Some("Couldn't save: the program that opened it has ended".into());
         } else {
-            external.pending = Some(text);
+            external.pending.push_back(text);
             self.message = Some("Saving…".into());
         }
         cx.notify();
@@ -136,7 +137,7 @@ impl Workspace {
                     };
                     let tab = &this.tabs[ix];
                     let external = tab.external.as_ref().expect("an edit's tab");
-                    if tab.dirty || external.pending.is_some() || external.last_edit.elapsed() < idle {
+                    if tab.dirty || !external.pending.is_empty() || external.last_edit.elapsed() < idle {
                         return false;
                     }
                     external.events.try_send(EditEvent::Idle).ok();

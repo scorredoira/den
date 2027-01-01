@@ -8,6 +8,7 @@
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
+    rc::Rc,
     sync::Arc,
     time::Duration,
 };
@@ -204,13 +205,14 @@ pub struct FileTree {
     /// from before that, and they're asked for again.
     loading: HashSet<PathBuf>,
     stale: HashSet<PathBuf>,
+    generation: u64,
     children: HashMap<PathBuf, Vec<DirEntry>>,
     expanded: HashSet<PathBuf>,
-    rows: Vec<Row>,
+    rows: Rc<Vec<Row>>,
     /// The row with the cursor: the arrows move it, Enter renames it.
     selected: Option<PathBuf>,
     /// Rows selected together with Cmd/Ctrl or Shift; empty, only `selected`.
-    marked: Vec<PathBuf>,
+    marked: HashSet<PathBuf>,
     /// Where Shift extends the selection from.
     anchor: Option<PathBuf>,
     edit: Option<Edit>,
@@ -259,10 +261,11 @@ impl FileTree {
             plain: false,
             loading: HashSet::new(),
             stale: HashSet::new(),
+            generation: 0,
             children: HashMap::new(),
-            rows: Vec::new(),
+            rows: Rc::new(Vec::new()),
             selected: None,
-            marked: Vec::new(),
+            marked: HashSet::new(),
             anchor: None,
             edit: None,
             undo: Vec::new(),
@@ -366,7 +369,7 @@ impl FileTree {
         let mut rows = Vec::new();
         let root = self.root.clone();
         self.push_rows(&root, 0, &mut rows, cx);
-        self.rows = rows;
+        self.rows = Rc::new(rows);
     }
 
     fn push_rows(&mut self, dir: &Path, depth: usize, rows: &mut Vec<Row>, cx: &mut Context<Self>) {
@@ -425,6 +428,7 @@ impl FileTree {
     /// Refresh: rereads every folder shown, also one whose listing never
     /// came back.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.generation = self.generation.wrapping_add(1);
         self.loading.clear();
         self.stale.clear();
         self.children.retain(|dir, _| self.expanded.contains(dir));
@@ -452,6 +456,7 @@ impl FileTree {
         };
         self.loading.insert(dir.clone());
         let ignored = self.ignored;
+        let generation = self.generation;
         cx.spawn(async move |this, cx| {
             let mut response = Err(anyhow::anyhow!("not asked"));
             if ignored {
@@ -462,6 +467,9 @@ impl FileTree {
                 response = client.request(Request::ListDir { path: dir.clone() }).await;
             }
             this.update(cx, |this, cx| {
+                if this.generation != generation {
+                    return;
+                }
                 let entries = match response {
                     Ok(Response::Dir(entries)) => entries
                         .into_iter()
@@ -856,11 +864,8 @@ impl FileTree {
         if self.marked.is_empty() {
             self.marked.extend(self.selected.clone());
         }
-        match self.marked.iter().position(|marked| *marked == path) {
-            Some(ix) => {
-                self.marked.remove(ix);
-            }
-            None => self.marked.push(path.clone()),
+        if !self.marked.remove(&path) {
+            self.marked.insert(path.clone());
         }
         self.anchor = Some(path.clone());
         self.selected = Some(path);
@@ -887,7 +892,7 @@ impl FileTree {
         if self.marked.is_empty() {
             self.selected.as_deref() == Some(path)
         } else {
-            self.marked.iter().any(|marked| marked == path)
+            self.marked.contains(path)
         }
     }
 
@@ -897,14 +902,24 @@ impl FileTree {
         let mut paths: Vec<PathBuf> = if self.marked.is_empty() {
             self.selected.iter().cloned().collect()
         } else {
-            self.marked.clone()
+            self.marked.iter().cloned().collect()
         };
         paths.retain(|path| *path != self.root);
-        let all = paths.clone();
-        paths.retain(|path| !all.iter().any(|other| other != path && path.starts_with(other)));
-        let order = |path: &PathBuf| self.rows.iter().position(|row| row.path() == Some(path)).unwrap_or(usize::MAX);
-        paths.sort_by_key(order);
-        paths
+        let selected_set: HashSet<&Path> = paths.iter().map(PathBuf::as_path).collect();
+        let top_level: Vec<PathBuf> = paths
+            .iter()
+            .filter(|path| !path.ancestors().skip(1).any(|anc| selected_set.contains(anc)))
+            .cloned()
+            .collect();
+        let row_index: HashMap<&Path, usize> = self
+            .rows
+            .iter()
+            .enumerate()
+            .filter_map(|(ix, row)| Some((row.path()?, ix)))
+            .collect();
+        let mut top_level = top_level;
+        top_level.sort_by_key(|path| row_index.get(path.as_path()).copied().unwrap_or(usize::MAX));
+        top_level
     }
 
     fn extend_prev(&mut self, _: &ExtendPrev, _: &mut Window, cx: &mut Context<Self>) {
@@ -1140,7 +1155,7 @@ impl FileTree {
                 open = dir.parent();
             }
             self.anchor = select.first().cloned();
-            self.marked = if select.len() > 1 { select } else { Vec::new() };
+            self.marked = if select.len() > 1 { select.into_iter().collect() } else { HashSet::new() };
             self.selected = Some(last);
         } else if let Some(path) = then_select {
             self.select_only(path);
@@ -1849,10 +1864,10 @@ mod tests {
         tree.update(cx, |tree, cx| {
             tree.select_only(p("/t/src/a.rs"));
             tree.extend_to(p("/t/c.md"), cx);
-            assert_eq!(tree.marked, [p("/t/src/a.rs"), p("/t/src/b.rs"), p("/t/c.md")]);
+            assert_eq!(tree.marked, [p("/t/src/a.rs"), p("/t/src/b.rs"), p("/t/c.md")].into());
             // Back up past the anchor: the range turns around it.
             tree.extend_to(p("/t/src"), cx);
-            assert_eq!(tree.marked, [p("/t/src"), p("/t/src/a.rs")]);
+            assert_eq!(tree.marked, [p("/t/src"), p("/t/src/a.rs")].into());
             // What's inside a selected folder goes with it.
             assert_eq!(tree.selection(), [p("/t/src")]);
             tree.toggle_marked(p("/t/c.md"));
@@ -1914,7 +1929,7 @@ mod tests {
             tree.finish(done.clone(), vec![], true, None, cx);
             assert!(tree.expanded.contains(Path::new("/t/docs/src")) && !tree.expanded.contains(Path::new("/t/src")));
             assert!(tree.expanded.contains(Path::new("/t/docs")));
-            assert_eq!(tree.marked, [p("/t/docs/src"), p("/t/docs/c.md")]);
+            assert_eq!(tree.marked, [p("/t/docs/src"), p("/t/docs/c.md")].into());
             assert_eq!(tree.undo, [done]);
         });
     }

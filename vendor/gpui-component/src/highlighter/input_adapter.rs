@@ -1,5 +1,5 @@
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     ops::{Range, RangeInclusive},
     rc::Rc,
     sync::{
@@ -37,6 +37,7 @@ const PARSE_DEBOUNCE: Duration = Duration::from_millis(150);
 struct TreeSitterInputHighlighter {
     inner: Rc<RefCell<SyntaxHighlighter>>,
     parse_task: Rc<RefCell<Option<Task<()>>>>,
+    generation: Rc<Cell<u64>>,
 }
 
 impl TreeSitterInputHighlighter {
@@ -44,6 +45,7 @@ impl TreeSitterInputHighlighter {
         Self {
             inner: Rc::new(RefCell::new(SyntaxHighlighter::new(language))),
             parse_task: Rc::new(RefCell::new(None)),
+            generation: Rc::new(Cell::new(0)),
         }
     }
 
@@ -57,6 +59,8 @@ impl TreeSitterInputHighlighter {
         window: &mut gpui::Window,
         cx: &mut gpui::Context<EditorState>,
     ) {
+        let expected_gen = self.generation.get().wrapping_add(1);
+        self.generation.set(expected_gen);
         if completed {
             self.parse_task.borrow_mut().take();
             return;
@@ -64,11 +68,11 @@ impl TreeSitterInputHighlighter {
 
         let highlighter = self.inner.clone();
         let parse_task = self.parse_task.clone();
+        let generation = self.generation.clone();
         let language = highlighter.borrow().language().clone();
         let old_tree = highlighter.borrow().tree().cloned();
         let injection_data = highlighter.borrow().injection_parse_data();
         let text = text.clone();
-        let text_for_apply = text.clone();
         let cancel = Arc::new(AtomicBool::new(false));
 
         let task = cx.spawn_in(window, async move |entity, cx| {
@@ -129,12 +133,14 @@ impl TreeSitterInputHighlighter {
                 .await;
 
             if let Some((tree, injections, folds)) = result {
-                highlighter
-                    .borrow_mut()
-                    .apply_background_tree(tree, &text_for_apply, injections);
-                let _ = entity.update(cx, |state, cx| {
-                    state.apply_highlighter_fold_candidates(folds, cx);
-                });
+                if generation.get() == expected_gen {
+                    highlighter
+                        .borrow_mut()
+                        .apply_background_tree_verified(tree, injections);
+                    let _ = entity.update(cx, |state, cx| {
+                        state.apply_highlighter_fold_candidates(folds, cx);
+                    });
+                }
             }
         });
         parse_task.borrow_mut().replace(task);
@@ -155,6 +161,18 @@ impl SyntaxHighlighter {
 impl InputHighlighter for TreeSitterInputHighlighter {
     fn language(&self) -> SharedString {
         self.inner.borrow().language().clone()
+    }
+
+    fn syntax_context_at(
+        &self,
+        text: &Rope,
+        offset: usize,
+    ) -> Option<gpui_base::input::SyntaxContext> {
+        let highlighter = self.inner.borrow();
+        let tree = highlighter.tree()?;
+        Some(crate::input::syntax_context::classify_tree(
+            tree, text, offset,
+        ))
     }
 
     fn update(

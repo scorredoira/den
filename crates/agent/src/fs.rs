@@ -289,7 +289,10 @@ pub fn watch_all(
 ) -> Result<notify::RecommendedWatcher> {
     // A changed path, or (`true`) a folder where something ignored changed.
     let (tx, rx) = mpsc::channel::<(PathBuf, bool)>();
-    let ignored = Ignored::new(root);
+    // Canonicalize so FSEvents' resolved paths (e.g. under symlinks or
+    // `/private/var` on macOS) match `strip_prefix(&self.root)` in `Ignored`.
+    let canonical_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let ignored = Ignored::new(&canonical_root);
     let git_dirs = git.then(|| git_dirs(root)).flatten();
     let marker = root.join(".git");
     let watched_git = git_dirs.clone();

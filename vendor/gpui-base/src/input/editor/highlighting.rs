@@ -75,6 +75,12 @@ pub trait InputHighlighter {
         let _ = range;
         self.fold_ranges(text)
     }
+
+    /// Optional fast path to classify syntax context from the highlighter's
+    /// incrementally maintained parse tree, avoiding a separate full reparse.
+    fn syntax_context_at(&self, _text: &Rope, _offset: usize) -> Option<SyntaxContext> {
+        None
+    }
 }
 
 pub type InputHighlighterFactory = Rc<dyn Fn(&str) -> Option<Box<dyn InputHighlighter>>>;

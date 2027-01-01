@@ -804,11 +804,18 @@ impl Render for Workspace {
         if !self.files_asked {
             self.read_files(cx);
         }
-        // Loaded: what it stood in for goes.
+        // Loaded: what it stood in for goes, releasing any GPU image it held.
+        let mut stale_images = Vec::new();
         for tab in &mut self.tabs {
-            if !matches!(tab.content, Content::Loading) {
-                tab.stand_in = None;
+            if !matches!(tab.content, Content::Loading)
+                && let Some(stand_in) = tab.stand_in.take()
+                && let Some(image) = stand_in.image
+            {
+                stale_images.push(image);
             }
+        }
+        for image in stale_images {
+            self.release_image(image, window, cx);
         }
         self.apply_word_wrap(window, cx);
         self.apply_tab(cx);

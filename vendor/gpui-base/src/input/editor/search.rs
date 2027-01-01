@@ -37,6 +37,7 @@ impl Default for SearchOptions {
 #[derive(Debug, Clone)]
 pub struct SearchMatcher {
     text: Rope,
+    text_revision: Option<u64>,
     pub query: Option<Regex>,
     /// The query is not a valid regular expression.
     invalid: bool,
@@ -154,7 +155,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         };
         let options = self.search_session.options;
         self.search_session.update_query(query, options);
-        self.search_session.matcher.update(&self.text);
+        self.sync_search_matcher();
         if query_changed && let Some(anchor) = self.search_session.anchor_offset {
             self.search_session.matcher.update_cursor_by_offset(anchor);
         }
@@ -218,7 +219,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         };
         self.search_session.activate();
         self.search_session.update_query(query, options);
-        self.search_session.matcher.update(&self.text);
+        self.sync_search_matcher();
         if query_changed && let Some(anchor) = self.search_session.anchor_offset {
             self.search_session.matcher.update_cursor_by_offset(anchor);
         }
@@ -306,7 +307,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         }
         self.search_session.matcher.begin_replacement();
         let count = replacements.len();
-        self.replace_text_in_range_silent(Some(0..self.text.len()), &text.to_string(), window, cx);
+        self.replace_text_in_range_silent(Some(0..self.text.len_utf16()), &text.to_string(), window, cx);
         self.scroll_to(0, Some(MoveDirection::Down), cx);
         count
     }
@@ -314,8 +315,43 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// Keep the matches in step with an edit. A closed search skips the scan:
     /// it copies and searches the whole document, and nothing reads the
     /// matches until the search is resumed or navigated, which sync first.
-    pub(super) fn update_search(&mut self, _cx: &mut gpui::App) {
+    /// On large files (> 128 KB), debounce and scan on a background thread so
+    /// typing with Find open never stalls the UI thread.
+    pub(super) fn update_search(&mut self, cx: &mut Context<Self>) {
+        self.search_task = None;
         if !self.search_session.is_active() {
+            return;
+        }
+        const ASYNC_SEARCH_THRESHOLD: usize = 128 * 1024;
+        if self.text.len() > ASYNC_SEARCH_THRESHOLD
+            && let Some(query) = self.search_session.matcher.query.clone()
+        {
+            let text = self.text.clone();
+            let revision = self.document_revision;
+            self.search_task = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(50))
+                    .await;
+                let ranges = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let text = text.to_string();
+                        query
+                            .find_iter(&text)
+                            .map(|m| m.range())
+                            .filter(|range| !range.is_empty())
+                            .collect::<Vec<_>>()
+                    })
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.document_revision == revision && this.search_session.is_active() {
+                        this.search_session
+                            .matcher
+                            .apply_background_matches(&this.text, revision, ranges);
+                        cx.notify();
+                    }
+                });
+            }));
             return;
         }
         self.sync_search_matcher();
@@ -323,7 +359,9 @@ impl<M: InputModeKind> InputBaseState<M> {
 
     /// Recompute the matches if the text changed since the last scan.
     fn sync_search_matcher(&mut self) {
-        self.search_session.matcher.update(&self.text);
+        self.search_session
+            .matcher
+            .update_with_revision(&self.text, self.document_revision);
     }
 
     /// An input that is not `searchable` leaves the shortcut to its
@@ -360,6 +398,7 @@ impl SearchMatcher {
     pub fn new() -> Self {
         Self {
             text: "".into(),
+            text_revision: None,
             query: None,
             invalid: false,
             options: SearchOptions::default(),
@@ -371,12 +410,43 @@ impl SearchMatcher {
 
     /// Update the source text and recompute matches.
     pub fn update(&mut self, text: &Rope) {
+        self.text_revision = None;
         if self.text.eq(text) {
             self.replacing = false;
             return;
         }
         self.text = text.clone();
         self.update_matches();
+    }
+
+    /// Update the source text using a monotonic document revision to skip
+    /// O(N) `Rope::eq` scans when the document has not changed.
+    pub(crate) fn update_with_revision(&mut self, text: &Rope, revision: u64) {
+        if self.text_revision == Some(revision) {
+            self.replacing = false;
+            return;
+        }
+        self.text_revision = Some(revision);
+        self.text = text.clone();
+        self.update_matches();
+    }
+
+    /// Apply matches computed on a background thread for `revision`.
+    pub(crate) fn apply_background_matches(
+        &mut self,
+        text: &Rope,
+        revision: u64,
+        ranges: Vec<Range<usize>>,
+    ) {
+        self.text = text.clone();
+        self.text_revision = Some(revision);
+        self.matched_ranges = Rc::new(ranges);
+        if !self.replacing || self.is_empty() {
+            self.current_match_ix = 0;
+        } else {
+            self.current_match_ix = self.current_match_ix.min(self.len() - 1);
+        }
+        self.replacing = false;
     }
 
     pub fn update_query(&mut self, query: &str, options: SearchOptions) {

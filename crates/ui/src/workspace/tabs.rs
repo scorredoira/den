@@ -266,7 +266,11 @@ impl Workspace {
     /// Takes an image no tab shows any more off the GPU, where gpui keeps
     /// it until the app quits otherwise.
     pub(super) fn release_image(&self, image: Arc<RenderImage>, window: &mut Window, cx: &mut App) {
-        if !self.tabs.iter().any(|tab| tab.image.as_ref() == Some(&image)) {
+        let still_shown = self.tabs.iter().any(|tab| {
+            tab.image.as_ref() == Some(&image)
+                || tab.stand_in.as_ref().and_then(|stand_in| stand_in.image.as_ref()) == Some(&image)
+        });
+        if !still_shown {
             cx.drop_image(image, Some(window));
         }
     }

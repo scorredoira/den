@@ -101,6 +101,7 @@ pub struct TerminalView {
     hovered_link: Option<HoveredLink>,
     /// The cell a link was last looked for at, with Cmd held.
     hovered_cell: Option<AlacPoint>,
+    hover_task: Option<Task<()>>,
     /// The link the last right-click landed on, for the menu it opens.
     context_link: Option<Link>,
     last_mouse: Option<Point<Pixels>>,
@@ -153,6 +154,7 @@ impl TerminalView {
             local,
             hovered_link: None,
             hovered_cell: None,
+            hover_task: None,
             context_link: None,
             last_mouse: None,
             focus_handle,
@@ -573,7 +575,50 @@ impl TerminalView {
             return;
         }
         self.hovered_cell = point;
-        let hovered = point.and_then(|point| self.link_at(point, cx));
+        self.hover_task = None;
+        let Some(point) = point else {
+            if self.hovered_link.take().is_some() {
+                cx.notify();
+            }
+            return;
+        };
+        if let Some(link) = self.explicit_link(point, cx) {
+            self.set_hovered_link(Some(link), cx);
+            return;
+        }
+        let terminal = self.terminal.read(cx);
+        let cwd = terminal.cwd();
+        let joined = terminal.logical_line(point.line, true);
+        let wrapped = terminal.logical_line(point.line, false);
+        let lines = if joined == wrapped { vec![joined] } else { vec![joined, wrapped] };
+        let local = self.local;
+        let lookup = move || {
+            lines.into_iter().find_map(|(text, cells)| {
+                let offset = cells.iter().position(|cell| *cell == point)?;
+                let (link, range) = link_at(&text, offset, cwd.as_deref(), local)?;
+                Some(HoveredLink {
+                    link,
+                    cells: cells[range].to_vec(),
+                })
+            })
+        };
+        if !local {
+            self.set_hovered_link(lookup(), cx);
+            return;
+        }
+        // Offload `stat(2)` (`path.exists()`) off the UI thread so slow mounts
+        // never stall pointer moves.
+        self.hover_task = Some(cx.spawn(async move |this, cx| {
+            let hovered = cx.background_executor().spawn(async move { lookup() }).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.hovered_cell == Some(point) {
+                    this.set_hovered_link(hovered, cx);
+                }
+            });
+        }));
+    }
+
+    fn set_hovered_link(&mut self, hovered: Option<HoveredLink>, cx: &mut Context<Self>) {
         let changed = match (&self.hovered_link, &hovered) {
             (Some(a), Some(b)) => a.cells != b.cells,
             (None, None) => false,
@@ -632,7 +677,12 @@ impl TerminalView {
             let input = cx.new(|cx| InputState::new(window, cx).placeholder("Find"));
             let subscription = cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
                 if let InputEvent::Change = event {
-                    this.find_from_scratch(cx);
+                    let history = this.terminal.read(cx).term().grid().history_size();
+                    if history > 200 {
+                        this.find_debounced(cx);
+                    } else {
+                        this.find_from_scratch(cx);
+                    }
                 }
             });
             self.find = Some(FindBar {
@@ -663,6 +713,16 @@ impl TerminalView {
         self.find = None;
         self.focus_handle.focus(window, cx);
         cx.notify();
+    }
+
+    /// Debounces Cmd-F typing on large scrollbacks so rapid keystrokes don't
+    /// run a full 10k-line regex scan on every single character.
+    fn find_debounced(&mut self, cx: &mut Context<Self>) {
+        let Some(bar) = &mut self.find else { return };
+        bar.again = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(50)).await;
+            let _ = this.update(cx, |this, cx| this.find_from_scratch(cx));
+        }));
     }
 
     /// The query or the toggles changed: the matches, and the active one

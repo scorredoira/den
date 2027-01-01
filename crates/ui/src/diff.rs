@@ -125,7 +125,7 @@ pub fn collapse(sides: &SideBySide, context: usize) -> SideBySide {
                 continue;
             }
         }
-        if sides.changes.contains(&row) {
+        if sides.changes.binary_search(&row).is_ok() {
             result.changes.push(result.old.lines.len());
         }
         for (side, from, rows) in [(&mut result.old, &sides.old, &old_rows), (&mut result.new, &sides.new, &new_rows)] {

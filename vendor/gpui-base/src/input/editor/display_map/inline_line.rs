@@ -1,6 +1,6 @@
 //! A visual row whose offsets remain in source UTF-8 bytes.
 use gpui::{App, Pixels, Point, ShapedLine, SharedString, TextAlign, Window, point, px};
-use std::ops::Range;
+use std::{ops::Range, rc::Rc};
 
 pub(crate) struct InlineFragment {
     pub(crate) range: Range<usize>,
@@ -20,20 +20,24 @@ pub(crate) struct InputLine {
 // that would otherwise each be that large. Only shaped rows near the viewport
 // pay the allocation.
 enum Content {
-    Text(Box<ShapedLine>),
+    Text(Rc<ShapedLine>),
     Inline(Vec<InlineFragment>),
 }
 impl From<ShapedLine> for InputLine {
     fn from(line: ShapedLine) -> Self {
+        Self::from_rc(Rc::new(line))
+    }
+}
+impl InputLine {
+    pub(crate) fn from_rc(line: Rc<ShapedLine>) -> Self {
         Self {
             len: line.len,
             width: line.width,
             text: line.text.clone(),
-            content: Content::Text(Box::new(line)),
+            content: Content::Text(line),
         }
     }
-}
-impl InputLine {
+
     pub(crate) fn inline(text: SharedString, fragments: Vec<InlineFragment>) -> Self {
         let width = fragments.last().map_or(px(0.), |f| f.x + f.width);
         Self {

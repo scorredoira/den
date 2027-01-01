@@ -503,6 +503,7 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(super) replaying_history: bool,
     pub(super) validated_token_edit: bool,
     pub(super) document_revision: u64,
+    pub(super) highlight_revision: u64,
     /// The document and decorations revisions, and whether masked, that soft wrap's font
     /// spans were last worked out from. See `sync_font_spans`.
     pub(super) font_spans_key: Option<(u64, u64, bool)>,
@@ -521,6 +522,7 @@ pub struct InputBaseState<M: InputModeKind> {
     /// pointer position at the press.
     pub(super) pressed_token: Option<(usize, u64, Point<Pixels>)>,
     pub(super) search_session: super::SearchSession,
+    pub(super) search_task: Option<gpui::Task<()>>,
     /// Advances every time search is explicitly invoked. See
     /// [`InputBaseState::search_activation_revision`].
     pub(super) search_activation_revision: u64,
@@ -629,6 +631,14 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(super) gutter_order: [GutterColumn; 4],
     /// The widest measured unwrapped line width and what it was measured for.
     pub(super) longest_line_width: Cell<Option<(LongestLineKey, Pixels)>>,
+    /// Cached shaped lines for the current viewport and visual state, avoiding
+    /// re-highlighting and re-shaping on cursor blink or unrelated window repaints.
+    pub(super) lines_cache: std::cell::RefCell<
+        Option<(super::element::LinesCacheKey, Rc<Vec<crate::input::display_map::LineLayout>>)>,
+    >,
+    /// Per-row shaped line cache reused across keystrokes and smooth scrolling
+    /// so unchanged lines skip CoreText `shape_line`.
+    pub(super) shaped_row_cache: std::cell::RefCell<super::element::ShapedRowCache>,
     pub(super) editor_paddings: Edges<Pixels>,
     /// The style this state paints with: what was projected onto it, with
     /// every colour left unset resolved from the palette that is current. It
@@ -1091,6 +1101,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             display_map: DisplayMap::new(text_style.font(), window.rem_size(), None),
             spacers_asked: None,
             search_session: super::SearchSession::default(),
+            search_task: None,
             search_activation_revision: 0,
             searchable: false,
             replaceable: true,
@@ -1105,6 +1116,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             replaying_history: false,
             validated_token_edit: false,
             document_revision: 0,
+            highlight_revision: 0,
             font_spans_key: None,
             token_presentation: Default::default(),
             token_bounds: Default::default(),
@@ -1160,6 +1172,8 @@ impl<M: InputModeKind> InputBaseState<M> {
             gutter_side: Side::Left,
             gutter_order: GutterColumn::DEFAULT_ORDER,
             longest_line_width: Cell::new(None),
+            lines_cache: std::cell::RefCell::new(None),
+            shaped_row_cache: std::cell::RefCell::default(),
             editor_paddings: Edges::default(),
             deferred_scroll_offset: None,
             // (den)
@@ -1243,6 +1257,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             }
             _ => {}
         }
+        self.highlight_revision = self.highlight_revision.wrapping_add(1);
         self.refresh(cx);
     }
 
@@ -1253,6 +1268,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             }
             _ => {}
         }
+        self.highlight_revision = self.highlight_revision.wrapping_add(1);
         cx.notify();
     }
 
@@ -1265,6 +1281,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.mode.set_highlighter_factory(factory);
         self._pending_update = true;
         self.token_layout_cache = None;
+        self.highlight_revision = self.highlight_revision.wrapping_add(1);
         cx.notify();
     }
 
@@ -1350,6 +1367,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         if self.mode.is_folding() {
             self.display_map.set_fold_candidates(candidates);
         }
+        self.highlight_revision = self.highlight_revision.wrapping_add(1);
         cx.notify();
     }
 
@@ -1360,6 +1378,7 @@ impl<M: InputModeKind> InputBaseState<M> {
 
     #[inline]
     pub fn diagnostics_mut(&mut self) -> Option<&mut DiagnosticSet> {
+        self.highlight_revision = self.highlight_revision.wrapping_add(1);
         self.mode.diagnostics_mut()
     }
 

@@ -58,6 +58,7 @@ pub struct Terminal {
     disconnected: bool,
     /// Colors used for the last paint.
     pub(crate) palette: Option<Rc<Palette>>,
+    pub(crate) shape_cache: std::cell::RefCell<crate::element::ShapeCache>,
     _reader: Task<()>,
 }
 
@@ -96,6 +97,7 @@ impl Terminal {
             exited: false,
             disconnected: false,
             palette: None,
+            shape_cache: std::cell::RefCell::default(),
             _reader: Self::read(output, cx),
         };
         this.process(snapshot, cx);
@@ -168,8 +170,13 @@ impl Terminal {
                     break;
                 }
                 // A flood of output doesn't keep the window from drawing
-                // or from handling keys: they go between batches.
-                smol::future::yield_now().await;
+                // or from handling keys: coalesce bursts to ~120fps while
+                // keeping interactive single chunks at zero added latency.
+                if bytes.len() >= MAX_BATCH || !output.is_empty() {
+                    cx.background_executor().timer(std::time::Duration::from_millis(8)).await;
+                } else {
+                    smol::future::yield_now().await;
+                }
             }
             this.update(cx, |this, cx| {
                 if disconnected {
@@ -522,8 +529,13 @@ impl Terminal {
         if line < grid.topmost_line() || line > grid.bottommost_line() {
             return (String::new(), Vec::new());
         }
+        // Cap the scan around `line` so Cmd-hover / right-click on a full-width
+        // 10k-line scrollback never copies the entire scrollback on the UI thread.
+        const MAX_LOGICAL_ROWS: i32 = 32;
+        let min_line = grid.topmost_line().max(line - MAX_LOGICAL_ROWS);
+        let max_line = grid.bottommost_line().min(line + MAX_LOGICAL_ROWS);
         let mut start = line;
-        while start > grid.topmost_line() && goes_on(start - 1).is_some() {
+        while start > min_line && goes_on(start - 1).is_some() {
             start -= 1;
         }
         let (mut text, mut cells) = (String::new(), Vec::new());
@@ -532,6 +544,9 @@ impl Terminal {
             for col in from..cols {
                 text.push(grid[current][Column(col)].c);
                 cells.push(AlacPoint::new(current, Column(col)));
+            }
+            if current >= max_line {
+                break;
             }
             match goes_on(current) {
                 Some(next) => (current, from) = (current + 1i32, next),

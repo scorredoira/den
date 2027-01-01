@@ -31,7 +31,7 @@ const INCOMPLETE_REFRESH_DELAY: Duration = Duration::from_millis(80);
 /// Cap for cached `completionItem/resolve` answers per editor.
 const RESOLVED_CACHE_CAP: usize = 256;
 
-type ResolvedKey = (String, Option<u32>);
+type ResolvedKey = (u64, String, Option<u32>);
 type ResolvedValue = (Option<String>, Option<String>);
 type ResolvedCache = Rc<RefCell<HashMap<ResolvedKey, ResolvedValue>>>;
 
@@ -338,12 +338,6 @@ impl CompletionProvider for Completions {
 
     fn resolve_completion(&self, item: &CompletionItem, cx: &mut App) -> Task<Result<CompletionItem>> {
         let mut item = item.clone();
-        let key = (item.label.clone(), kind_code(item.kind));
-        if let Some((detail, documentation)) = self.resolved.borrow().get(&key).cloned() {
-            item.detail = detail;
-            item.documentation = documentation.map(markdown);
-            return Task::ready(Ok(item));
-        }
         let target = (self.workspace.upgrade(), self.editor.upgrade());
         let (Some(workspace), Some(editor)) = target else {
             return Task::ready(Ok(item));
@@ -373,6 +367,12 @@ impl CompletionProvider for Completions {
                 (None, None) => return Task::ready(Ok(item)),
             }
         };
+        let key = (list, item.label.clone(), kind_code(item.kind));
+        if let Some((detail, documentation)) = self.resolved.borrow().get(&key).cloned() {
+            item.detail = detail;
+            item.documentation = documentation.map(markdown);
+            return Task::ready(Ok(item));
+        }
         let last = self.last.clone();
         let resolved = self.resolved.clone();
         cx.spawn(async move |cx| {
@@ -453,6 +453,8 @@ fn same_displayed_items(a: &[CompletionItem], b: &[CompletionItem]) -> bool {
                 && x.kind == y.kind
                 && x.detail == y.detail
                 && x.documentation == y.documentation
+                && x.text_edit == y.text_edit
+                && x.data == y.data
         })
 }
 
@@ -485,13 +487,16 @@ fn matching(
                 0
             } else if filter.starts_with(prefix) {
                 1
-            } else if filter.to_lowercase() == prefix_lower {
-                2
-            } else if filter.to_lowercase().starts_with(&prefix_lower) {
-                3
             } else {
-                let score = pattern.score(Utf32Str::new(filter, &mut buf), &mut matcher)?;
-                return Some((4, score, ix, item));
+                let filter_lower = filter.to_lowercase();
+                if filter_lower == prefix_lower {
+                    2
+                } else if filter_lower.starts_with(&prefix_lower) {
+                    3
+                } else {
+                    let score = pattern.score(Utf32Str::new(filter, &mut buf), &mut matcher)?;
+                    return Some((4, score, ix, item));
+                }
             };
             Some((tier, 0, ix, item))
         })
@@ -508,7 +513,7 @@ fn matching(
             let kind = item_kind(item.kind);
             let (detail, documentation) = if item.detail.is_some() || item.documentation.is_some() {
                 (item.detail.clone(), item.documentation.clone())
-            } else if let Some((detail, documentation)) = resolved.get(&(item.label.clone(), item.kind)) {
+            } else if let Some((detail, documentation)) = resolved.get(&(list, item.label.clone(), item.kind)) {
                 (detail.clone(), documentation.clone())
             } else {
                 (None, None)
@@ -585,7 +590,7 @@ mod tests {
     fn matching_preserves_cached_resolved_detail_and_documentation() {
         let items = [item("const", "10"), item("continue", "11")];
         let mut resolved: HashMap<ResolvedKey, ResolvedValue> = HashMap::new();
-        resolved.insert(("const".into(), None), (Some("keyword".into()), Some("Constant binding".into())));
+        resolved.insert((1, "const".into(), None), (Some("keyword".into()), Some("Constant binding".into())));
         let shown = matching(1, &items, "con", 0, 7, &resolved);
         assert_eq!(shown[0].label, "const");
         assert_eq!(shown[0].detail.as_deref(), Some("keyword"));

@@ -19,7 +19,7 @@ const WORK_BURST: Duration = Duration::from_secs(1);
 
 /// Every so many ticks of the foreground check (2 s), the terminals whose
 /// agent may have started or ended under a wrapper are looked at again.
-pub(super) const AGENT_RECHECK_TICKS: u64 = 4;
+pub(super) const AGENT_RECHECK_TICKS: u64 = 20;
 
 impl AgentTerm {
     /// Whether it's doing something. Claude Code says so in its title (see

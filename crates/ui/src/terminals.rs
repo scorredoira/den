@@ -298,11 +298,17 @@ impl TerminalArea {
         self.names.extend(names);
         self.split_shares = shares;
         for (term, terminal) in terminals {
+            if self.views.contains_key(&term) {
+                continue;
+            }
             let view = self.add_view(term, terminal, window, cx);
             if Some(term) == self.debug_term {
                 cx.emit(TerminalAreaEvent::DebugTerminal(Some(view)));
             }
         }
+        let in_tabs: HashSet<TermId> = self.tabs.iter().flat_map(|tab| tab.tree.leaves()).collect();
+        let keep: HashSet<TermId> = self.views.keys().copied().filter(|term| !in_tabs.contains(term)).collect();
+        let tabs = keep_terms(tabs, &keep);
         // gone with the agent's restart
         if debug_term.is_some_and(|term| !self.views.contains_key(&term)) {
             self.debug_term = None;

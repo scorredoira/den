@@ -398,7 +398,9 @@ impl Workspace {
                 }
             });
         }
-        self.tabs[ix].preview(string(), window, cx);
+        if self.tabs[ix].markdown.is_some() {
+            self.tabs[ix].preview(string(), window, cx);
+        }
         // Breakpoints move with the lines they're on, by where the text
         // changed: an edit of another view comes to the file's tab too.
         if self.tabs[ix].is_file() {
@@ -557,7 +559,7 @@ impl Workspace {
     }
 
     pub(super) fn save_file(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if !Config::get(cx).formats_on_save(&self.tabs[ix].path) {
+        if self.tabs[ix].is_edit() || !Config::get(cx).formats_on_save(&self.tabs[ix].path) {
             self.save_tab(ix, cx).detach();
             return;
         }
@@ -602,7 +604,7 @@ impl Workspace {
     /// on its line and column); the error says why it didn't.
     pub(super) fn format_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> Task<Result<(), SharedString>> {
         let tab = &self.tabs[ix];
-        if !matches!(tab.content, Content::Ready) || tab.image.is_some() || tab.diff.is_some() {
+        if !matches!(tab.content, Content::Ready) || tab.image.is_some() || tab.diff.is_some() || tab.is_edit() {
             return Task::ready(Ok(()));
         }
         let Some(client) = self.client.clone() else {
@@ -712,6 +714,7 @@ impl Workspace {
                         return;
                     };
                     tab.saved = before.clone();
+                    tab.dirty = *tab.editor.read(cx).text() != tab.saved;
                     let generation = this.begin_read(&path);
                     this.loaded(&path, true, generation, Ok(Read::Text(disk)), window, cx);
                 };
@@ -746,6 +749,7 @@ impl Workspace {
                             && tab.saved == text
                         {
                             tab.saved = before;
+                            tab.dirty = *tab.editor.read(cx).text() != tab.saved;
                         }
                         this.message = Some(format!("Couldn't save: {err:#}").into());
                     }
