@@ -231,6 +231,9 @@ pub struct Config {
     /// Look for new releases every few hours; unset, it does.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub check_for_updates: Option<bool>,
+    /// The last Den version whose What's New notes were seen.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_seen_version: Option<String>,
     /// The Workspaces panel shows only the worktrees made from it (New
     /// Worktree), not those the agents make on their own.
     #[serde(skip_serializing_if = "std::ops::Not::not")]

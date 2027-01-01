@@ -149,9 +149,10 @@ impl Den {
                             .gap_4()
                             .text_ui_small(cx)
                             .child(link("about-github".into(), "GitHub").on_click(|_, _, cx| cx.open_url(REPO)))
-                            .child(link("about-notes".into(), "Release Notes").on_click(move |_, _, cx| {
-                                cx.open_url(&format!("{REPO}/releases/tag/v{version}"))
-                            }))
+                            .child(link("about-notes".into(), "Release Notes").on_click(cx.listener(|this, _, window, cx| {
+                                this.close_about(window, cx);
+                                this.open_whats_new(window, cx);
+                            })))
                             .child(link("about-license".into(), "License (GPL-3.0)").on_click(|_, _, cx| {
                                 cx.open_url(&format!("{REPO}/blob/master/LICENSE"))
                             }))
@@ -171,10 +172,19 @@ impl Den {
     /// Help → Keyboard Shortcuts Guide: the guide, as a tab of the workspace, or
     /// in the window while none is open.
     pub(super) fn open_guide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = crate::guide::markdown(cx);
+        self.open_markdown_doc(crate::guide::TITLE, crate::guide::markdown(cx), window, cx);
+    }
+
+    /// Release notes for the current version, as a read-only Markdown tab
+    /// (or in the window while no workspace is open).
+    pub(super) fn open_whats_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_markdown_doc(crate::guide::WHATS_NEW_TITLE, crate::guide::whats_new(), window, cx);
+    }
+
+    fn open_markdown_doc(&mut self, title: &str, text: String, window: &mut Window, cx: &mut Context<Self>) {
         match self.active_workspace() {
             Some(workspace) => {
-                workspace.update(cx, |workspace, cx| workspace.open_doc(crate::guide::TITLE, text, false, window, cx))
+                workspace.update(cx, |workspace, cx| workspace.open_doc(title, text, false, window, cx))
             }
             None => {
                 let guide = cx.new(|cx| gpui_kit::component::text::TextViewState::markdown(&text, cx));

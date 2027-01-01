@@ -929,6 +929,28 @@ impl Den {
             },
         };
         self.activate(key, window, cx);
+        self.maybe_show_whats_new(window, cx);
+    }
+
+    /// Shows What's New once after upgrading to a newer version of Den.
+    fn maybe_show_whats_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let current = env!("CARGO_PKG_VERSION");
+        let (seen, upgraded) = {
+            let config = Config::get(cx);
+            let seen = config.last_seen_version.as_deref() == Some(current);
+            let upgraded = config.last_seen_version.is_some()
+                || !config.sessions.is_empty()
+                || !config.recent.is_empty()
+                || config.last.is_some();
+            (seen, upgraded)
+        };
+        if seen {
+            return;
+        }
+        Config::update_quietly(cx, |config| config.last_seen_version = Some(current.to_string()));
+        if upgraded {
+            self.open_whats_new(window, cx);
+        }
     }
 
     /// The window's title with no workspace open.

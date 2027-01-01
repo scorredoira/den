@@ -95,5 +95,11 @@ jobs:
             highest=$({ gh release list --exclude-drafts --exclude-pre-releases --limit 100 --json tagName -q '.[].tagName'; echo "$RELEASE_TAG"; } | sort -V | tail -1)
             if [[ "$highest" == "$RELEASE_TAG" ]]; then latest=true; fi
           fi
-          gh release create "$RELEASE_TAG" dist/* --target "$GITHUB_SHA" --title "Den $RELEASE_TAG" --generate-notes --notes-file packaging/release-notes.txt --draft --latest=false "${flags[@]}"
+          notes=$(mktemp)
+          trap 'rm -f "$notes"' EXIT
+          version="${RELEASE_TAG#v}"
+          sed "s/{{version}}/$version/g" crates/ui/assets/docs/whats_new.md > "$notes"
+          printf '\n---\n\n' >> "$notes"
+          cat packaging/release-notes.txt >> "$notes"
+          gh release create "$RELEASE_TAG" dist/* --target "$GITHUB_SHA" --title "Den $RELEASE_TAG" --generate-notes --notes-file "$notes" --draft --latest=false "${flags[@]}"
           gh release edit "$RELEASE_TAG" --draft=false --latest="$latest"

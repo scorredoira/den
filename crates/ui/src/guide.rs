@@ -9,9 +9,17 @@ use gpui_kit::{App, Keystroke, component::kbd::Kbd};
 use crate::shortcuts::{self, SHORTCUTS};
 
 const TEMPLATE: &str = include_str!("../assets/docs/shortcuts.md");
+const WHATS_NEW_TEMPLATE: &str = include_str!("../assets/docs/whats_new.md");
 
 /// The title of its tab.
 pub const TITLE: &str = "Keyboard Shortcuts";
+/// The title of the release notes tab shown after an update.
+pub const WHATS_NEW_TITLE: &str = "What's New";
+
+/// Release notes for this version, in Markdown.
+pub fn whats_new() -> String {
+    WHATS_NEW_TEMPLATE.replace("{{version}}", env!("CARGO_PKG_VERSION"))
+}
 
 /// The editor's own keys, which Settings doesn't change (see `editing.rs`
 /// and the editor's bindings in `vendor/gpui-base`).
